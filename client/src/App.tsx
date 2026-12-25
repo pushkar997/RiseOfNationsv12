@@ -340,6 +340,34 @@ export function App() {
         </button>
       </div>
 
+      {/* Touch friendly camera controls */}
+      <div className="pointer-events-auto fixed right-2.5 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-1.5">
+        <button
+          aria-label="Zoom in"
+          title="Zoom in"
+          onClick={() => rendererRef.current?.zoomBy(1.25)}
+          className="hud-panel hud-btn h-11 w-11 rounded-xl text-xl font-bold text-stone-100"
+        >
+          +
+        </button>
+        <button
+          aria-label="Fit entire map"
+          title="Fit entire map"
+          onClick={() => rendererRef.current?.fitMap()}
+          className="hud-panel hud-btn h-11 w-11 rounded-xl text-base font-bold text-amber-200"
+        >
+          ◎
+        </button>
+        <button
+          aria-label="Zoom out"
+          title="Zoom out"
+          onClick={() => rendererRef.current?.zoomBy(0.8)}
+          className="hud-panel hud-btn h-11 w-11 rounded-xl text-xl font-bold text-stone-100"
+        >
+          −
+        </button>
+      </div>
+
       {/* Placement / Targeting Banner */}
       {(activeBuildMode || targetActive) && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 hud-panel rounded-full px-4 py-1.5 text-xs font-bold text-amber-200 flex items-center gap-3">

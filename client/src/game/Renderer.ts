@@ -150,6 +150,7 @@ export class GameRenderer {
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false })!;
+    this.camera.zoom = this.mapFitZoom();
     this.resize();
     gameAssets.load().then(() => {
       if (this.mapData) this.terrainCanvas = buildTerrainCanvas(this.mapData, gameAssets);
@@ -187,6 +188,24 @@ export class GameRenderer {
     this.clampCamera();
   }
 
+  fitMap() {
+    this.camera.zoom = this.mapFitZoom();
+    this.camera.x = MAP_WIDTH * TILE_PX * 0.5;
+    this.camera.y = MAP_HEIGHT * TILE_PX * 0.5;
+    this.clampCamera();
+  }
+
+  zoomBy(factor: number) {
+    this.camera.zoom *= factor;
+    this.clampCamera();
+  }
+
+  private mapFitZoom(): number {
+    const vw = this.canvas.clientWidth || window.innerWidth;
+    const vh = this.canvas.clientHeight || window.innerHeight;
+    return Math.min(vw / (MAP_WIDTH * TILE_PX), vh / (MAP_HEIGHT * TILE_PX));
+  }
+
   resize() {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = this.canvas.clientWidth || window.innerWidth;
@@ -217,7 +236,7 @@ export class GameRenderer {
     const vh = this.canvas.clientHeight || window.innerHeight;
     const worldW = MAP_WIDTH * TILE_PX;
     const worldH = MAP_HEIGHT * TILE_PX;
-    const minZoom = Math.max(vw / worldW, vh / worldH, 0.45);
+    const minZoom = this.mapFitZoom();
     this.camera.zoom = Math.max(minZoom, Math.min(2.1, this.camera.zoom));
 
     const halfW = vw / (2 * this.camera.zoom);

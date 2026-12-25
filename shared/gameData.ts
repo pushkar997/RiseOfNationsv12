@@ -14,9 +14,12 @@ import type {
   Vec2,
 } from './types.js';
 
-export const MAP_WIDTH = 36;
-export const MAP_HEIGHT = 24;
+export const MAP_WIDTH = 48;
+export const MAP_HEIGHT = 32;
 export const TILE_PX = 48; // World logical tile size at zoom=1.0
+
+const MAP_LAYOUT_WIDTH = 36;
+const MAP_LAYOUT_HEIGHT = 24;
 export const TICK_RATE_HZ = 10;
 export const TICK_DT = 1 / TICK_RATE_HZ;
 export const WONDER_HOLD_SECONDS = 120;
@@ -1121,14 +1124,34 @@ export function getDistanceMultiplier(distTiles: number): number {
   return 2.0;
 }
 
-// ===== Deterministic 36x24 Maps =====
+// ===== Deterministic maps, authored on a 36x24 layout and scaled to world size =====
 function idx(x: number, y: number): number {
   return y * MAP_WIDTH + x;
 }
 
-function setTile(tiles: TerrainType[], x: number, y: number, t: TerrainType) {
+function mapLayoutPoint(x: number, y: number): Vec2 {
+  return {
+    x: Math.round(x * (MAP_WIDTH - 1) / (MAP_LAYOUT_WIDTH - 1)),
+    y: Math.round(y * (MAP_HEIGHT - 1) / (MAP_LAYOUT_HEIGHT - 1)),
+  };
+}
+
+function setActualTile(tiles: TerrainType[], x: number, y: number, t: TerrainType) {
   if (x >= 0 && x < MAP_WIDTH && y >= 0 && y < MAP_HEIGHT) {
     tiles[idx(x, y)] = t;
+  }
+}
+
+function setTile(tiles: TerrainType[], x: number, y: number, t: TerrainType) {
+  const point = mapLayoutPoint(x, y);
+  setActualTile(tiles, point.x, point.y, t);
+}
+
+function fillLayoutRect(tiles: TerrainType[], x0: number, y0: number, x1: number, y1: number, type: TerrainType) {
+  const topLeft = mapLayoutPoint(x0, y0);
+  const bottomRight = mapLayoutPoint(x1, y1);
+  for (let y = topLeft.y; y <= bottomRight.y; y++) {
+    for (let x = topLeft.x; x <= bottomRight.x; x++) setActualTile(tiles, x, y, type);
   }
 }
 
@@ -1137,22 +1160,26 @@ export function generateMap(mapId: MapId): MapData {
   const nodes: MapTileNode[] = [];
 
   const placeNode = (x: number, y: number, type: 'forest' | 'mountain' | 'oil_patch', richness = 1000) => {
-    if (x < 0 || x >= MAP_WIDTH || y < 0 || y >= MAP_HEIGHT) return;
-    if (tiles[idx(x, y)] === 'water' || tiles[idx(x, y)] === 'bridge') return;
-    tiles[idx(x, y)] = type;
-    nodes.push({ x, y, type, richness });
+    const point = mapLayoutPoint(x, y);
+    if (point.x < 0 || point.x >= MAP_WIDTH || point.y < 0 || point.y >= MAP_HEIGHT) return;
+    if (tiles[idx(point.x, point.y)] === 'water' || tiles[idx(point.x, point.y)] === 'bridge') return;
+    tiles[idx(point.x, point.y)] = type;
+    nodes.push({ x: point.x, y: point.y, type, richness });
   };
 
   if (mapId === 'river_crossing') {
-    // Winding vertical river around x=17..18 with 2 stone bridges at y=6 and y=17
+    // Winding vertical river around the map center with 2 stone bridges.
+    const northBridgeY = mapLayoutPoint(17, 6).y;
+    const southBridgeY = mapLayoutPoint(17, 16).y;
     for (let y = 0; y < MAP_HEIGHT; y++) {
-      const wave = Math.round(Math.sin(y * 0.34) * 1.4);
-      const rx = 17 + wave;
-      setTile(tiles, rx, y, 'water');
-      setTile(tiles, rx + 1, y, 'water');
-      if (y === 6 || y === 7 || y === 16 || y === 17) {
-        setTile(tiles, rx, y, 'bridge');
-        setTile(tiles, rx + 1, y, 'bridge');
+      const layoutY = y * (MAP_LAYOUT_HEIGHT - 1) / (MAP_HEIGHT - 1);
+      const wave = Math.round(Math.sin(layoutY * 0.34) * 1.4);
+      const rx = mapLayoutPoint(17 + wave, layoutY).x;
+      setActualTile(tiles, rx, y, 'water');
+      setActualTile(tiles, rx + 1, y, 'water');
+      if (y === northBridgeY || y === northBridgeY + 1 || y === southBridgeY || y === southBridgeY + 1) {
+        setActualTile(tiles, rx, y, 'bridge');
+        setActualTile(tiles, rx + 1, y, 'bridge');
       }
     }
 
@@ -1163,12 +1190,7 @@ export function generateMap(mapId: MapId): MapData {
     setTile(tiles, 21, 12, 'plateau');
 
     // Symmetric spawns (Left top/bottom, Right top/bottom)
-    const spawns: Vec2[] = [
-      { x: 4, y: 4 },
-      { x: 30, y: 18 },
-      { x: 4, y: 18 },
-      { x: 30, y: 4 },
-    ];
+    const spawns: Vec2[] = [mapLayoutPoint(4, 4), mapLayoutPoint(30, 18), mapLayoutPoint(4, 18), mapLayoutPoint(30, 4)];
 
     // Symmetric resource clusters near each quadrant
     const leftTopForest: Vec2[] = [
@@ -1186,9 +1208,9 @@ export function generateMap(mapId: MapId): MapData {
       for (const p of pts) {
         const mirrors: Vec2[] = [
           { x: p.x, y: p.y },
-          { x: MAP_WIDTH - 1 - p.x, y: p.y },
-          { x: p.x, y: MAP_HEIGHT - 1 - p.y },
-          { x: MAP_WIDTH - 1 - p.x, y: MAP_HEIGHT - 1 - p.y },
+          { x: MAP_LAYOUT_WIDTH - 1 - p.x, y: p.y },
+          { x: p.x, y: MAP_LAYOUT_HEIGHT - 1 - p.y },
+          { x: MAP_LAYOUT_WIDTH - 1 - p.x, y: MAP_LAYOUT_HEIGHT - 1 - p.y },
         ];
         for (const m of mirrors) {
           placeNode(m.x, m.y, type, richness);
@@ -1213,19 +1235,10 @@ export function generateMap(mapId: MapId): MapData {
   }
 
   // open_plains
-  const spawns: Vec2[] = [
-    { x: 4, y: 4 },
-    { x: 30, y: 18 },
-    { x: 30, y: 4 },
-    { x: 4, y: 18 },
-  ];
+  const spawns: Vec2[] = [mapLayoutPoint(4, 4), mapLayoutPoint(30, 18), mapLayoutPoint(30, 4), mapLayoutPoint(4, 18)];
 
   // Central high-yield resource plateau
-  for (let y = 9; y <= 14; y++) {
-    for (let x = 14; x <= 21; x++) {
-      setTile(tiles, x, y, 'plateau');
-    }
-  }
+  fillLayoutRect(tiles, 14, 9, 21, 14, 'plateau');
   placeNode(17, 11, 'mountain', 2500);
   placeNode(18, 12, 'mountain', 2500);
   placeNode(16, 12, 'oil_patch', 2500);
@@ -1250,9 +1263,9 @@ export function generateMap(mapId: MapId): MapData {
     for (const p of pts) {
       const mirrors: Vec2[] = [
         { x: p.x, y: p.y },
-        { x: MAP_WIDTH - 1 - p.x, y: p.y },
-        { x: p.x, y: MAP_HEIGHT - 1 - p.y },
-        { x: MAP_WIDTH - 1 - p.x, y: MAP_HEIGHT - 1 - p.y },
+        { x: MAP_LAYOUT_WIDTH - 1 - p.x, y: p.y },
+        { x: p.x, y: MAP_LAYOUT_HEIGHT - 1 - p.y },
+        { x: MAP_LAYOUT_WIDTH - 1 - p.x, y: MAP_LAYOUT_HEIGHT - 1 - p.y },
       ];
       for (const m of mirrors) {
         placeNode(m.x, m.y, type, richness);
