@@ -143,7 +143,7 @@ export function App() {
             rendererRef.current.setMap(msg.mapData);
             rendererRef.current.applySnapshot(msg.snapshot);
             const cap = msg.snapshot.buildings.find((b) => b.ownerId === playerIdRef.current && b.type === 'city');
-            if (cap) rendererRef.current.centerOnTile(cap.tx + 1, cap.ty + 1);
+            if (cap) rendererRef.current.centerOnTile(cap.tx + 1, cap.ty + 1, 1.0);
           }
           break;
         case 'snapshot':
@@ -177,7 +177,7 @@ export function App() {
     if (snapshot) {
       renderer.applySnapshot(snapshot);
       const cap = snapshot.buildings.find((b) => b.ownerId === playerIdRef.current && b.type === 'city');
-      if (cap) renderer.centerOnTile(cap.tx + 1, cap.ty + 1);
+      if (cap) renderer.centerOnTile(cap.tx + 1, cap.ty + 1, 1.0);
     }
     renderer.start();
     rendererRef.current = renderer;
@@ -353,7 +353,7 @@ export function App() {
         <button
           onClick={() => {
             const cap = snapshot.buildings.find((b) => b.ownerId === me.id && b.type === 'city');
-            if (cap) rendererRef.current?.centerOnTile(cap.tx + 1, cap.ty + 1);
+            if (cap) rendererRef.current?.centerOnTile(cap.tx + 1, cap.ty + 1, 1.05);
           }}
           className="hud-panel hud-btn px-2.5 py-2 rounded-xl text-[11px] font-bold text-sky-200 flex items-center gap-1.5 shadow-lg"
           title="Jump to Capital"
@@ -390,8 +390,8 @@ export function App() {
           −
         </button>
       </div>
-      <div className="pointer-events-none fixed right-2.5 top-[calc(50%+82px)] z-20 max-w-[138px] rounded-lg border border-stone-600/70 bg-stone-950/75 px-2 py-1 text-center text-[9px] leading-tight text-stone-300 shadow-lg">
-        Zoom in to pan · Space + drag / touch
+      <div className="pointer-events-none fixed right-2.5 top-[calc(50%+82px)] z-20 max-w-[146px] rounded-lg border border-stone-600/70 bg-stone-950/75 px-2 py-1 text-center text-[9px] leading-tight text-stone-300 shadow-lg">
+        Swipe / Right-drag / WASD to pan · Pinch or +/- to zoom
       </div>
 
       {/* Placement / Targeting Banner */}

@@ -182,16 +182,38 @@ export class GameRenderer {
     });
   }
 
-  centerOnTile(tx: number, ty: number) {
+  centerOnTile(tx: number, ty: number, targetZoom?: number) {
+    if (typeof targetZoom === 'number') {
+      this.camera.zoom = targetZoom;
+    }
     this.camera.x = tx * TILE_PX;
     this.camera.y = ty * TILE_PX;
     this.clampCamera();
   }
 
+  zoomAtScreenPoint(sx: number, sy: number, factor: number) {
+    const vw = this.canvas.clientWidth || window.innerWidth;
+    const vh = this.canvas.clientHeight || window.innerHeight;
+    const worldBeforeX = (sx - vw * 0.5) / this.camera.zoom + this.camera.x;
+    const worldBeforeY = (sy - vh * 0.5) / this.camera.zoom + this.camera.y;
+    const minZoom = this.mapFitZoom() * 0.92;
+    this.camera.zoom = Math.max(minZoom, Math.min(2.2, this.camera.zoom * factor));
+    this.camera.x = worldBeforeX - (sx - vw * 0.5) / this.camera.zoom;
+    this.camera.y = worldBeforeY - (sy - vh * 0.5) / this.camera.zoom;
+    this.clampCamera();
+  }
+
+  private worldDims(): { width: number; height: number; wPx: number; hPx: number } {
+    const width = this.mapData?.width ?? MAP_WIDTH;
+    const height = this.mapData?.height ?? MAP_HEIGHT;
+    return { width, height, wPx: width * TILE_PX, hPx: height * TILE_PX };
+  }
+
   fitMap() {
+    const { wPx, hPx } = this.worldDims();
     this.camera.zoom = this.mapFitZoom();
-    this.camera.x = MAP_WIDTH * TILE_PX * 0.5;
-    this.camera.y = MAP_HEIGHT * TILE_PX * 0.5;
+    this.camera.x = wPx * 0.5;
+    this.camera.y = hPx * 0.5;
     this.clampCamera();
   }
 
@@ -203,7 +225,11 @@ export class GameRenderer {
   private mapFitZoom(): number {
     const vw = this.canvas.clientWidth || window.innerWidth;
     const vh = this.canvas.clientHeight || window.innerHeight;
-    return Math.min(vw / (MAP_WIDTH * TILE_PX), vh / (MAP_HEIGHT * TILE_PX));
+    const { wPx, hPx } = this.worldDims();
+    // Reserve HUD-safe margins so the full map border and city flags stay inside the screen
+    const safeW = Math.max(240, vw - 48);
+    const safeH = Math.max(200, vh - 170);
+    return Math.min(safeW / wPx, safeH / hPx);
   }
 
   resize() {
@@ -234,22 +260,25 @@ export class GameRenderer {
   clampCamera() {
     const vw = this.canvas.clientWidth || window.innerWidth;
     const vh = this.canvas.clientHeight || window.innerHeight;
-    const worldW = MAP_WIDTH * TILE_PX;
-    const worldH = MAP_HEIGHT * TILE_PX;
-    const minZoom = this.mapFitZoom();
-    this.camera.zoom = Math.max(minZoom, Math.min(2.1, this.camera.zoom));
+    const { wPx: worldW, hPx: worldH } = this.worldDims();
+    const minZoom = this.mapFitZoom() * 0.92;
+    this.camera.zoom = Math.max(minZoom, Math.min(2.2, this.camera.zoom));
 
+    // Reserve breathing room for top bar, bottom command tray, and side pills when panning to edges
+    const padX = 28 / this.camera.zoom;
+    const padTop = 64 / this.camera.zoom;
+    const padBottom = 96 / this.camera.zoom;
     const halfW = vw / (2 * this.camera.zoom);
     const halfH = vh / (2 * this.camera.zoom);
-    if (worldW <= halfW * 2) {
+    if (worldW + padX * 2 <= halfW * 2) {
       this.camera.x = worldW * 0.5;
     } else {
-      this.camera.x = Math.max(halfW, Math.min(worldW - halfW, this.camera.x));
+      this.camera.x = Math.max(halfW - padX, Math.min(worldW - halfW + padX, this.camera.x));
     }
-    if (worldH <= halfH * 2) {
-      this.camera.y = worldH * 0.5;
+    if (worldH + padTop + padBottom <= halfH * 2) {
+      this.camera.y = worldH * 0.5 + (padBottom - padTop) * 0.5;
     } else {
-      this.camera.y = Math.max(halfH, Math.min(worldH - halfH, this.camera.y));
+      this.camera.y = Math.max(halfH - padTop, Math.min(worldH - halfH + padBottom, this.camera.y));
     }
   }
 
@@ -606,9 +635,68 @@ export class GameRenderer {
     for (const iu of this.interpUnits.values()) {
       iu.x = iu.prevX + (iu.currX - iu.prevX) * alpha;
       iu.y = iu.prevY + (iu.currY - iu.prevY) * alpha;
-      // Dust speck behind moving caravan
-      if (iu.state.type === 'caravan' && Math.hypot(iu.state.vx, iu.state.vy) > 0.2 && Math.random() < dt * 6) {
-        this.spawnParticle(iu.x * TILE_PX, iu.y * TILE_PX + 6, (Math.random() - 0.5) * 10, -6, 0.5, 3, 'rgba(214,195,160,0.55)');
+      const speedMag = Math.hypot(iu.state.vx, iu.state.vy);
+      // Dust speck behind moving units & caravans
+      if (speedMag > 0.2 && iu.state.type !== 'fighter' && iu.state.type !== 'bomber') {
+        const rate = iu.state.type === 'caravan' ? 6 : 3.2;
+        if (Math.random() < dt * rate) {
+          this.spawnParticle(
+            iu.x * TILE_PX,
+            iu.y * TILE_PX + 6,
+            (Math.random() - 0.5) * 12,
+            -5 - Math.random() * 5,
+            0.45,
+            iu.state.type === 'caravan' ? 3.2 : 2.3,
+            'rgba(214,195,160,0.52)',
+          );
+        }
+      }
+      // Build hammering sparks
+      if (iu.state.state === 'build' && Math.random() < dt * 7) {
+        this.spawnParticle(
+          iu.x * TILE_PX + (Math.random() - 0.5) * 10,
+          iu.y * TILE_PX - 8,
+          (Math.random() - 0.5) * 28,
+          -18 - Math.random() * 14,
+          0.35,
+          2.6,
+          Math.random() < 0.5 ? '#fbbf24' : '#d6b48c',
+        );
+      }
+      // Gathering resource chips
+      if (iu.state.state === 'gather' && Math.random() < dt * 5.5) {
+        const chipColor =
+          iu.state.gatherResource === 'timber' ? '#4ade80'
+            : iu.state.gatherResource === 'metal' ? '#cbd5e1'
+              : iu.state.gatherResource === 'food' ? '#fde047'
+                : '#38bdf8';
+        this.spawnParticle(
+          iu.x * TILE_PX + (Math.random() - 0.5) * 8,
+          iu.y * TILE_PX - 6,
+          (Math.random() - 0.5) * 24,
+          -16 - Math.random() * 12,
+          0.42,
+          2.5,
+          chipColor,
+        );
+      }
+    }
+
+    // Subtle ambient smoke rising from active working buildings
+    if (this.snapshot) {
+      for (const b of this.snapshot.buildings) {
+        if (!b.built) continue;
+        if ((b.type === 'woodcutter' || b.type === 'smelter' || b.type === 'refinery' || b.type === 'city') && Math.random() < dt * 1.4) {
+          this.spawnParticle(
+            (b.tx + b.size * 0.65) * TILE_PX,
+            b.ty * TILE_PX + 2,
+            (Math.random() - 0.3) * 8,
+            -14 - Math.random() * 8,
+            1.1,
+            4.5,
+            'rgba(226, 232, 240, 0.28)',
+          );
+        }
       }
     }
 
@@ -672,8 +760,18 @@ export class GameRenderer {
     ctx.scale(this.camera.zoom, this.camera.zoom);
     ctx.translate(-this.camera.x, -this.camera.y);
 
+    const { width: mapW, height: mapH, wPx: worldW, hPx: worldH } = this.worldDims();
+
     // 1. Static cached terrain canvas
     ctx.drawImage(this.terrainCanvas, 0, 0);
+
+    // Subtle framed map border so world boundaries read clearly against the viewport backdrop
+    ctx.strokeStyle = 'rgba(212, 180, 120, 0.58)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(-2, -2, worldW + 4, worldH + 4);
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(0, 0, worldW, worldH);
 
     // 2. Dynamic Caravan road overlay
     if (this.roadCanvas) {
@@ -692,14 +790,14 @@ export class GameRenderer {
     if (snap) {
       // Compute visible tile bounds for culling
       const minX = Math.max(0, Math.floor((this.camera.x - vw / (2 * this.camera.zoom)) / TILE_PX) - 1);
-      const maxX = Math.min(MAP_WIDTH - 1, Math.ceil((this.camera.x + vw / (2 * this.camera.zoom)) / TILE_PX) + 1);
+      const maxX = Math.min(mapW - 1, Math.ceil((this.camera.x + vw / (2 * this.camera.zoom)) / TILE_PX) + 1);
       const minY = Math.max(0, Math.floor((this.camera.y - vh / (2 * this.camera.zoom)) / TILE_PX) - 1);
-      const maxY = Math.min(MAP_HEIGHT - 1, Math.ceil((this.camera.y + vh / (2 * this.camera.zoom)) / TILE_PX) + 1);
+      const maxY = Math.min(mapH - 1, Math.ceil((this.camera.y + vh / (2 * this.camera.zoom)) / TILE_PX) + 1);
 
       // Territory color and borders stay underneath depth-sorted world objects.
       for (let y = minY; y <= maxY; y++) {
         for (let x = minX; x <= maxX; x++) {
-          const ownerId = snap.territory[y * MAP_WIDTH + x];
+          const ownerId = snap.territory[y * mapW + x];
           if (!ownerId) continue;
           const player = this.playerById.get(ownerId);
           if (!player) continue;
@@ -710,16 +808,16 @@ export class GameRenderer {
           ctx.strokeStyle = NATIONS[player.nation].borderColor;
           ctx.lineWidth = 2.6;
           ctx.setLineDash(TERRITORY_DASH);
-          if (y === 0 || snap.territory[(y - 1) * MAP_WIDTH + x] !== ownerId) {
+          if (y === 0 || snap.territory[(y - 1) * mapW + x] !== ownerId) {
             ctx.beginPath(); ctx.moveTo(px, py + 1); ctx.lineTo(px + TILE_PX, py + 1); ctx.stroke();
           }
-          if (y === MAP_HEIGHT - 1 || snap.territory[(y + 1) * MAP_WIDTH + x] !== ownerId) {
+          if (y === mapH - 1 || snap.territory[(y + 1) * mapW + x] !== ownerId) {
             ctx.beginPath(); ctx.moveTo(px, py + TILE_PX - 1); ctx.lineTo(px + TILE_PX, py + TILE_PX - 1); ctx.stroke();
           }
-          if (x === 0 || snap.territory[y * MAP_WIDTH + x - 1] !== ownerId) {
+          if (x === 0 || snap.territory[y * mapW + x - 1] !== ownerId) {
             ctx.beginPath(); ctx.moveTo(px + 1, py); ctx.lineTo(px + 1, py + TILE_PX); ctx.stroke();
           }
-          if (x === MAP_WIDTH - 1 || snap.territory[y * MAP_WIDTH + x + 1] !== ownerId) {
+          if (x === mapW - 1 || snap.territory[y * mapW + x + 1] !== ownerId) {
             ctx.beginPath(); ctx.moveTo(px + TILE_PX - 1, py); ctx.lineTo(px + TILE_PX - 1, py + TILE_PX); ctx.stroke();
           }
         }
@@ -834,10 +932,26 @@ export class GameRenderer {
           if (!b.built || b.hp < b.maxHp || b.id === this.selectedBuildingId) {
             const bw = pw - 10;
             const pct = b.built ? Math.max(0, b.hp / b.maxHp) : b.buildProgress;
-            ctx.fillStyle = 'rgba(0,0,0,0.72)';
-            ctx.fillRect(px + 5, py - 8, bw, 5);
+            ctx.fillStyle = 'rgba(0,0,0,0.78)';
+            ctx.fillRect(px + 5, py - 9, bw, 6);
             ctx.fillStyle = b.built ? (pct > 0.5 ? '#22c55e' : '#ef4444') : '#f59e0b';
-            ctx.fillRect(px + 5, py - 8, bw * pct, 5);
+            ctx.fillRect(px + 5, py - 9, bw * pct, 6);
+            if (!b.built) {
+              ctx.font = 'bold 9px sans-serif';
+              ctx.textAlign = 'center';
+              ctx.fillStyle = '#fef08a';
+              ctx.fillText(`⚒ ${Math.round(pct * 100)}%`, px + pw * 0.5, py - 12);
+            }
+          }
+          if (b.built && b.queue.length > 0) {
+            const itemProd = b.queue[0];
+            const prodPct = Math.max(0, Math.min(1, itemProd.progress / Math.max(0.01, itemProd.duration)));
+            const bw = pw - 12;
+            const barY = b.type === 'city' ? py + ph + 17 : py + ph + 3;
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+            ctx.fillRect(px + 6, barY, bw, 4.5);
+            ctx.fillStyle = '#38bdf8';
+            ctx.fillRect(px + 6, barY, bw * prodPct, 4.5);
           }
           continue;
         }

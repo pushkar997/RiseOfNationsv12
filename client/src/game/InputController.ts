@@ -111,8 +111,17 @@ export class InputController {
 
   private onWheel = (e: WheelEvent) => {
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 0.91;
-    this.renderer.camera.zoom *= factor;
+    const pos = this.getCanvasPos(e);
+    // Trackpad pinch-to-zoom sets ctrlKey/metaKey; Alt+wheel also zooms
+    if (e.ctrlKey || e.metaKey || e.altKey) {
+      const factor = e.deltaY < 0 ? 1.09 : 0.92;
+      this.renderer.zoomAtScreenPoint(pos.x, pos.y, factor);
+      return;
+    }
+    // Regular two-finger trackpad scroll / swipe pans smoothly left, right, up, down
+    const panScale = 1 / this.renderer.camera.zoom;
+    this.renderer.camera.x += e.deltaX * panScale;
+    this.renderer.camera.y += e.deltaY * panScale;
     this.renderer.clampCamera();
   };
 
@@ -136,14 +145,14 @@ export class InputController {
       return;
     }
 
-    // Middle mouse, or Space + left mouse, pans the map.
+    // Middle mouse, or Space + left mouse, pans the map immediately.
     if (e.button === 1 || (e.button === 0 && this.keys.has('Space'))) {
       this.isPanning = true;
       this.lastPanPos = pos;
       return;
     }
 
-    // Right click on desktop -> immediate order (or cancel build/target mode)
+    // Right click on desktop -> prepare pan if dragged, otherwise context order on release
     if (e.button === 2) {
       if (this.renderer.buildMode || this.renderer.targetMode) {
         this.renderer.buildMode = null;
@@ -152,7 +161,9 @@ export class InputController {
         this.cb.onTargetFired();
         return;
       }
-      this.issueContextOrder(pos.x, pos.y);
+      this.pointerDownPos = pos;
+      this.lastPanPos = pos;
+      this.isPanning = false;
       return;
     }
 
@@ -284,7 +295,13 @@ export class InputController {
     }
 
     const moveDist = Math.hypot(pos.x - this.pointerDownPos.x, pos.y - this.pointerDownPos.y);
-    if (e.pointerType === 'mouse' && moveDist > 8 && !this.isDraggingBox && this.activePointers.size === 1) {
+    // Right mouse drag pans the camera smoothly on desktop/mouse
+    if ((e.buttons & 2) === 2 && !this.isPanning && moveDist > 10 && this.activePointers.size === 1) {
+      this.isPanning = true;
+      this.lastPanPos = pos;
+      return;
+    }
+    if (e.pointerType === 'mouse' && (e.buttons & 1) === 1 && moveDist > 8 && !this.isDraggingBox && this.activePointers.size === 1) {
       this.isDraggingBox = true;
       this.renderer.boxSelect = { x0: this.pointerDownPos.x, y0: this.pointerDownPos.y, x1: pos.x, y1: pos.y };
     }
@@ -312,6 +329,14 @@ export class InputController {
 
     if (this.isPanning) {
       this.isPanning = false;
+      return;
+    }
+
+    if (e.button === 2) {
+      const moveDist = Math.hypot(pos.x - this.pointerDownPos.x, pos.y - this.pointerDownPos.y);
+      if (moveDist <= 10) {
+        this.issueContextOrder(pos.x, pos.y);
+      }
       return;
     }
 

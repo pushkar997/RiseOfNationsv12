@@ -14,8 +14,8 @@ import type {
   Vec2,
 } from './types.js';
 
-export const MAP_WIDTH = 48;
-export const MAP_HEIGHT = 32;
+export const MAP_WIDTH = 64;
+export const MAP_HEIGHT = 44;
 export const TILE_PX = 48; // World logical tile size at zoom=1.0
 
 const MAP_LAYOUT_WIDTH = 36;
@@ -1168,40 +1168,70 @@ export function generateMap(mapId: MapId): MapData {
   };
 
   if (mapId === 'river_crossing') {
-    // Winding vertical river around the map center with 2 stone bridges.
+    const cx = Math.floor(MAP_WIDTH * 0.5);
+    const cy = Math.floor(MAP_HEIGHT * 0.5);
+
+    // Coastal sea edges along top and bottom curving into wide bays
+    for (let x = 0; x < MAP_WIDTH; x++) {
+      const bayTop = 1 + Math.round(Math.max(0, Math.cos((x - cx) * 0.14)) * 4.5 + Math.sin(x * 0.25) * 1.1);
+      const bayBot = 1 + Math.round(Math.max(0, Math.cos((x - cx) * 0.14)) * 4.5 + Math.cos(x * 0.22) * 1.1);
+      for (let y = 0; y < bayTop; y++) setActualTile(tiles, x, y, 'water');
+      for (let y = MAP_HEIGHT - bayBot; y < MAP_HEIGHT; y++) setActualTile(tiles, x, y, 'water');
+    }
+
+    // Wide winding central river expanding into a broad inland sea/lake basin
     const northBridgeY = mapLayoutPoint(17, 6).y;
     const southBridgeY = mapLayoutPoint(17, 16).y;
     for (let y = 0; y < MAP_HEIGHT; y++) {
       const layoutY = y * (MAP_LAYOUT_HEIGHT - 1) / (MAP_HEIGHT - 1);
-      const wave = Math.round(Math.sin(layoutY * 0.34) * 1.4);
+      const wave = Math.round(Math.sin(layoutY * 0.34) * 2.1);
       const rx = mapLayoutPoint(17 + wave, layoutY).x;
-      setActualTile(tiles, rx, y, 'water');
-      setActualTile(tiles, rx + 1, y, 'water');
+      const basinExtra = Math.abs(y - cy) < 6 ? 3 : 0;
+      for (let dx = -1 - basinExtra; dx <= 2 + basinExtra; dx++) {
+        setActualTile(tiles, rx + dx, y, 'water');
+      }
       if (y === northBridgeY || y === northBridgeY + 1 || y === southBridgeY || y === southBridgeY + 1) {
-        setActualTile(tiles, rx, y, 'bridge');
-        setActualTile(tiles, rx + 1, y, 'bridge');
+        for (let dx = -1 - basinExtra; dx <= 2 + basinExtra; dx++) {
+          setActualTile(tiles, rx + dx, y, 'bridge');
+        }
       }
     }
 
-    // Contested central mountain & plateau near center (15..16, 11..12) and (19..20, 11..12)
-    placeNode(15, 11, 'mountain', 2200);
-    placeNode(20, 12, 'mountain', 2200);
-    setTile(tiles, 14, 11, 'plateau');
-    setTile(tiles, 21, 12, 'plateau');
+    // Central strategic island inside the inland sea basin
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        if (Math.hypot(dx, dy) <= 2.3) setActualTile(tiles, cx + dx, cy + dy, 'plateau');
+      }
+    }
+    setActualTile(tiles, cx, cy, 'mountain');
+    nodes.push({ x: cx, y: cy, type: 'mountain', richness: 2600 });
+    setActualTile(tiles, cx - 1, cy + 1, 'oil_patch');
+    nodes.push({ x: cx - 1, y: cy + 1, type: 'oil_patch', richness: 2400 });
+    setActualTile(tiles, cx + 1, cy - 1, 'forest');
+    nodes.push({ x: cx + 1, y: cy - 1, type: 'forest', richness: 2000 });
 
-    // Symmetric spawns (Left top/bottom, Right top/bottom)
-    const spawns: Vec2[] = [mapLayoutPoint(4, 4), mapLayoutPoint(30, 18), mapLayoutPoint(4, 18), mapLayoutPoint(30, 4)];
+    // North & south bay islets
+    for (const iy of [3, MAP_HEIGHT - 4]) {
+      for (let dx = -1; dx <= 1; dx++) {
+        setActualTile(tiles, cx + dx, iy, 'grass');
+      }
+      setActualTile(tiles, cx, iy, 'forest');
+      nodes.push({ x: cx, y: iy, type: 'forest', richness: 1500 });
+    }
+
+    // Symmetric spawns on solid inland plains
+    const spawns: Vec2[] = [mapLayoutPoint(4, 5), mapLayoutPoint(30, 18), mapLayoutPoint(4, 18), mapLayoutPoint(30, 5)];
 
     // Symmetric resource clusters near each quadrant
     const leftTopForest: Vec2[] = [
-      { x: 1, y: 1 }, { x: 2, y: 1 }, { x: 1, y: 2 }, { x: 8, y: 2 }, { x: 9, y: 2 }, { x: 9, y: 3 },
+      { x: 1, y: 2 }, { x: 2, y: 2 }, { x: 2, y: 3 }, { x: 8, y: 3 }, { x: 9, y: 3 }, { x: 9, y: 4 },
       { x: 11, y: 8 }, { x: 12, y: 8 }, { x: 11, y: 9 },
     ];
     const leftTopMtn: Vec2[] = [
-      { x: 1, y: 7 }, { x: 2, y: 8 }, { x: 12, y: 3 },
+      { x: 1, y: 8 }, { x: 2, y: 9 }, { x: 12, y: 4 },
     ];
     const leftTopOil: Vec2[] = [
-      { x: 8, y: 9 }, { x: 13, y: 1 },
+      { x: 8, y: 9 }, { x: 12, y: 10 },
     ];
 
     const addMirrored = (pts: Vec2[], type: 'forest' | 'mountain' | 'oil_patch', richness = 1200) => {
@@ -1225,7 +1255,7 @@ export function generateMap(mapId: MapId): MapData {
     return {
       id: 'river_crossing',
       name: 'River Crossing',
-      description: 'Winding blue river with 2 stone bridge chokepoints and contested central ore.',
+      description: '64×44 map with wide inland sea, coastal bays, central island & 2 stone bridge chokepoints.',
       width: MAP_WIDTH,
       height: MAP_HEIGHT,
       tiles,
@@ -1234,29 +1264,70 @@ export function generateMap(mapId: MapId): MapData {
     };
   }
 
-  // open_plains
-  const spawns: Vec2[] = [mapLayoutPoint(4, 4), mapLayoutPoint(30, 18), mapLayoutPoint(30, 4), mapLayoutPoint(4, 18)];
+  // open_plains -> Coastal Inland Sea (64x44 with ocean borders, ring sea, causeways & rich central island)
+  const cx = Math.floor(MAP_WIDTH * 0.5);
+  const cy = Math.floor(MAP_HEIGHT * 0.5);
+  const spawns: Vec2[] = [mapLayoutPoint(4, 5), mapLayoutPoint(30, 18), mapLayoutPoint(30, 5), mapLayoutPoint(4, 18)];
 
-  // Central high-yield resource plateau
-  fillLayoutRect(tiles, 14, 9, 21, 14, 'plateau');
-  placeNode(17, 11, 'mountain', 2500);
-  placeNode(18, 12, 'mountain', 2500);
-  placeNode(16, 12, 'oil_patch', 2500);
-  placeNode(19, 11, 'oil_patch', 2500);
-  placeNode(15, 10, 'forest', 1800);
-  placeNode(20, 13, 'forest', 1800);
+  // Ocean margins framing north, south, east & west coastlines
+  for (let x = 0; x < MAP_WIDTH; x++) {
+    const northShore = 2 + Math.round(Math.sin(x * 0.19) * 1.2 + Math.cos(x * 0.08) * 1.4);
+    const southShore = 2 + Math.round(Math.cos(x * 0.17) * 1.2 + Math.sin(x * 0.09) * 1.4);
+    for (let y = 0; y < northShore; y++) setActualTile(tiles, x, y, 'water');
+    for (let y = MAP_HEIGHT - southShore; y < MAP_HEIGHT; y++) setActualTile(tiles, x, y, 'water');
+  }
+  for (let y = 0; y < MAP_HEIGHT; y++) {
+    const westShore = 1 + Math.round(Math.max(0, Math.sin(y * 0.22)) * 2);
+    const eastShore = 1 + Math.round(Math.max(0, Math.cos(y * 0.22)) * 2);
+    for (let x = 0; x < westShore; x++) setActualTile(tiles, x, y, 'water');
+    for (let x = MAP_WIDTH - eastShore; x < MAP_WIDTH; x++) setActualTile(tiles, x, y, 'water');
+  }
+
+  // Central ring sea surrounding a rich resource island with 4 stone causeway bridges
+  for (let y = 0; y < MAP_HEIGHT; y++) {
+    for (let x = 0; x < MAP_WIDTH; x++) {
+      const dx = (x - cx) / 1.35;
+      const dy = y - cy;
+      const d = Math.hypot(dx, dy);
+      if (d >= 5.2 && d <= 9.2) {
+        setActualTile(tiles, x, y, 'water');
+      } else if (d < 5.2) {
+        setActualTile(tiles, x, y, 'plateau');
+      }
+    }
+  }
+  // 4 cardinal stone bridges connecting mainland to central island
+  for (let i = 5; i <= 13; i++) {
+    setActualTile(tiles, cx - i, cy, 'bridge');
+    setActualTile(tiles, cx + i, cy, 'bridge');
+  }
+  for (let i = 4; i <= 10; i++) {
+    setActualTile(tiles, cx, cy - i, 'bridge');
+    setActualTile(tiles, cx, cy + i, 'bridge');
+  }
+
+  // Central island high-yield nodes
+  setActualTile(tiles, cx - 2, cy - 1, 'mountain');
+  nodes.push({ x: cx - 2, y: cy - 1, type: 'mountain', richness: 2500 });
+  setActualTile(tiles, cx + 2, cy + 1, 'mountain');
+  nodes.push({ x: cx + 2, y: cy + 1, type: 'mountain', richness: 2500 });
+  setActualTile(tiles, cx - 1, cy + 2, 'oil_patch');
+  nodes.push({ x: cx - 1, y: cy + 2, type: 'oil_patch', richness: 2500 });
+  setActualTile(tiles, cx + 1, cy - 2, 'oil_patch');
+  nodes.push({ x: cx + 1, y: cy - 2, type: 'oil_patch', richness: 2500 });
+  setActualTile(tiles, cx, cy, 'forest');
+  nodes.push({ x: cx, y: cy, type: 'forest', richness: 1800 });
 
   // Corner symmetric clusters
   const qForest: Vec2[] = [
-    { x: 1, y: 1 }, { x: 2, y: 1 }, { x: 1, y: 2 },
-    { x: 9, y: 2 }, { x: 10, y: 2 }, { x: 10, y: 3 },
-    { x: 2, y: 9 }, { x: 3, y: 9 },
+    { x: 3, y: 3 }, { x: 4, y: 2 }, { x: 9, y: 3 }, { x: 10, y: 3 },
+    { x: 10, y: 4 }, { x: 3, y: 9 }, { x: 4, y: 9 },
   ];
   const qMtn: Vec2[] = [
-    { x: 1, y: 6 }, { x: 7, y: 7 }, { x: 12, y: 4 },
+    { x: 3, y: 7 }, { x: 7, y: 7 }, { x: 11, y: 5 },
   ];
   const qOil: Vec2[] = [
-    { x: 9, y: 8 }, { x: 13, y: 2 },
+    { x: 8, y: 8 }, { x: 12, y: 3 },
   ];
 
   const addMirrored = (pts: Vec2[], type: 'forest' | 'mountain' | 'oil_patch', richness = 1200) => {
@@ -1280,7 +1351,7 @@ export function generateMap(mapId: MapId): MapData {
   return {
     id: 'open_plains',
     name: 'Open Plains',
-    description: 'Rolling grasslands, 4 symmetric corner spawns, and a rich central plateau.',
+    description: '64×44 coastal sea map with ocean shores, central ring sea, island & 4 stone causeways.',
     width: MAP_WIDTH,
     height: MAP_HEIGHT,
     tiles,
