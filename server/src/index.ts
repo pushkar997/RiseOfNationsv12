@@ -97,12 +97,18 @@ function uniqueCode(): string {
   return c;
 }
 
-function pickFreeNation(room: Room, preferred?: NationId): NationId {
-  if (preferred && NATION_LIST.includes(preferred)) {
+function pickFreeNation(room: Room, preferred?: NationId, excludePlayerId?: string): NationId {
+  const used = new Set(
+    room.players.filter((p) => p.id !== excludePlayerId).map((p) => p.nation),
+  );
+  if (preferred && NATION_LIST.includes(preferred) && !used.has(preferred)) {
     return preferred;
   }
-  const used = new Set(room.players.map((p) => p.nation));
-  return NATION_LIST.find((n) => !used.has(n)) ?? NATION_LIST[0];
+  const free = NATION_LIST.filter((n) => !used.has(n));
+  if (free.length > 0) {
+    return free[Math.floor(Math.random() * free.length)];
+  }
+  return NATION_LIST[0];
 }
 
 function nextSlotIndex(room: Room): number {
@@ -325,7 +331,9 @@ function handleMessage(ws: WebSocket, raw: string) {
   if (msg.type === 'lobby_update_player' && room.phase === 'lobby') {
     const lp = room.players.find((p) => p.id === sess.playerId);
     if (!lp) return;
-    if (msg.nation && NATION_LIST.includes(msg.nation)) lp.nation = msg.nation;
+    if (msg.nation && NATION_LIST.includes(msg.nation)) {
+      lp.nation = pickFreeNation(room, msg.nation, lp.id);
+    }
     if (typeof msg.ready === 'boolean') lp.ready = msg.ready;
     if (msg.name) lp.name = msg.name.slice(0, 18);
     broadcast(room, { type: 'lobby_state', lobby: getLobbyState(room) });

@@ -17,7 +17,7 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
   const [nation, setNation] = useState<NationId>(() => (localStorage.getItem('eod_nation') as NationId) || 'aurelia');
   const [joinCode, setJoinCode] = useState('');
   const [mapId, setMapId] = useState<MapId>('river_crossing');
-  const [pacing, setPacing] = useState<PacingMode>('blitz');
+  const [pacing, setPacing] = useState<PacingMode>('standard');
   const [wonderVictory, setWonderVictory] = useState(true);
 
   const savePrefs = (n: string, nat: NationId) => {
@@ -61,19 +61,19 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
   if (lobby) {
     const isHost = lobby.hostId === playerId;
     return (
-      <div className="min-h-full w-full flex items-center justify-center p-4 bg-[radial-gradient(ellipse_at_top,#2a2117,#0d0b09)] overflow-y-auto">
-        <div className="hud-panel rounded-2xl w-full max-w-3xl p-5 sm:p-7 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-500/20 pb-4">
+      <div className="mobile-scroll fixed inset-0 h-[100dvh] w-full overflow-y-auto bg-[radial-gradient(ellipse_at_top,#2a2117,#0d0b09)] px-3 sm:px-6 flex justify-center items-start sm:items-center">
+        <div className="hud-panel rounded-2xl w-full max-w-3xl p-4 sm:p-7 space-y-4 sm:space-y-5 my-auto">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-500/20 pb-3 sm:pb-4">
             <div>
-              <h1 className="text-2xl font-bold tracking-wide text-amber-200">Epochs of Dominion</h1>
+              <h1 className="text-xl sm:text-2xl font-bold tracking-wide text-amber-200">Epochs of Dominion</h1>
               <p className="text-xs text-stone-400">Room Lobby • Up to 4 Players (Humans or AI Bots)</p>
             </div>
-            <div className="flex items-center gap-3">
-              <div className="bg-amber-500/15 border border-amber-400/50 rounded-xl px-4 py-1.5 text-center">
+            <div className="flex items-center gap-2.5 sm:gap-3">
+              <div className="bg-amber-500/15 border border-amber-400/50 rounded-xl px-3.5 py-1.5 text-center">
                 <div className="text-[10px] uppercase tracking-widest text-amber-300/80">Join Code</div>
-                <div className="text-2xl font-black tracking-[0.22em] text-amber-300 tabular-nums">{lobby.roomCode}</div>
+                <div className="text-xl sm:text-2xl font-black tracking-[0.22em] text-amber-300 tabular-nums">{lobby.roomCode}</div>
               </div>
-              <button onClick={onLeave} className="hud-btn px-3 py-2 rounded-lg text-xs text-stone-300">Leave</button>
+              <button onClick={onLeave} className="hud-btn px-3 py-2.5 rounded-lg text-xs text-stone-300">Leave</button>
             </div>
           </div>
 
@@ -91,7 +91,7 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
                     key={m.id}
                     disabled={!isHost}
                     onClick={() => send({ type: 'lobby_update_settings', settings: { mapId: m.id } })}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs border transition ${
+                    className={`w-full text-left px-2.5 py-2 rounded-lg text-xs border transition ${
                       lobby.settings.mapId === m.id
                         ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                         : 'bg-stone-800/60 border-stone-700 text-stone-300'
@@ -112,14 +112,14 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
                     key={p}
                     disabled={!isHost}
                     onClick={() => send({ type: 'lobby_update_settings', settings: { pacing: p } })}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs border transition ${
+                    className={`w-full text-left px-2.5 py-2 rounded-lg text-xs border transition ${
                       lobby.settings.pacing === p
                         ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                         : 'bg-stone-800/60 border-stone-700 text-stone-300'
                     }`}
                   >
-                    <div className="font-semibold">{p === 'blitz' ? 'Blitz (2.5x Speed)' : 'Standard (1.0x)'}</div>
-                    <div className="text-[10px] text-stone-400">{p === 'blitz' ? '~20–30 min brisk matches' : '~45–90 min classic RTS'}</div>
+                    <div className="font-semibold">{p === 'blitz' ? 'Blitz (1.5x Speed)' : 'Standard (Calm)'}</div>
+                    <div className="text-[10px] text-stone-400">{p === 'blitz' ? 'Faster economy & action' : 'Classic strategic RTS pace'}</div>
                   </button>
                 ))}
               </div>
@@ -128,7 +128,7 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
             <div className="bg-stone-900/70 border border-stone-700/60 rounded-xl p-3 flex flex-col justify-between">
               <div>
                 <div className="text-[11px] uppercase tracking-wider text-stone-400 mb-2">Victory Rules</div>
-                <label className="flex items-center gap-2 text-xs text-stone-200 cursor-pointer">
+                <label className="flex items-center gap-2 text-xs text-stone-200 cursor-pointer py-1">
                   <input
                     type="checkbox"
                     disabled={!isHost}
@@ -138,7 +138,7 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
                   />
                   Wonder Victory (120s)
                 </label>
-                <div className="text-[10px] text-stone-400 mt-1.5">Plus Capital Elimination & 70% Territory Control.</div>
+                <div className="text-[10px] text-stone-400 mt-1">Plus Capital Elimination & 70% Territory Control.</div>
               </div>
               {isHost && lobby.players.length < lobby.settings.maxPlayers && (
                 <button
@@ -146,7 +146,7 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
                     audioEngine.play('ui_click');
                     send({ type: 'lobby_add_bot' });
                   }}
-                  className="hud-btn w-full py-2 rounded-lg text-xs font-semibold text-amber-200 mt-3"
+                  className="hud-btn w-full py-2.5 rounded-lg text-xs font-semibold text-amber-200 mt-3"
                 >
                   + Add AI Bot Seat
                 </button>
@@ -185,11 +185,16 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
                             audioEngine.setNation(nextN);
                             send({ type: 'lobby_update_player', nation: nextN });
                           }}
-                          className="bg-stone-800 border border-stone-600 rounded px-2 py-1 text-xs text-stone-100"
+                          className="bg-stone-800 border border-stone-600 rounded px-2 py-1.5 text-sm sm:text-xs text-stone-100"
                         >
-                          {NATION_LIST.map((nid) => (
-                            <option key={nid} value={nid}>{NATIONS[nid].name}</option>
-                          ))}
+                          {NATION_LIST.map((nid) => {
+                            const takenByOther = lobby.players.some((other) => other.id !== p.id && other.nation === nid);
+                            return (
+                              <option key={nid} value={nid} disabled={takenByOther}>
+                                {NATIONS[nid].name}{takenByOther ? ' (Taken)' : ''}
+                              </option>
+                            );
+                          })}
                         </select>
                       )}
                       {isHost && p.isBot && (
@@ -207,7 +212,7 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <span className="text-xs text-stone-400">
               {lobby.players.length < 2 ? 'Solo launch automatically adds 1 AI opponent.' : 'Ready to launch match!'}
             </span>
@@ -218,7 +223,7 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
                   audioEngine.play('age_up');
                   send({ type: 'start_game' });
                 }}
-                className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-sm shadow-lg transition active:scale-95"
+                className="w-full sm:w-auto px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-sm shadow-lg transition active:scale-95"
               >
                 Start Match
               </button>
@@ -232,15 +237,15 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
   }
 
   return (
-    <div className="min-h-full w-full flex items-center justify-center p-4 bg-[radial-gradient(ellipse_at_top,#2a2117,#0d0b09)] overflow-y-auto">
-      <div className="hud-panel rounded-2xl w-full max-w-3xl p-5 sm:p-8 space-y-6">
-        <div className="text-center space-y-1.5">
-          <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.25em] text-amber-400/90">
-            <span>8 Ages</span> • <span>4 Nations</span> • <span>Multiplayer 2D RTS</span>
+    <div className="mobile-scroll fixed inset-0 h-[100dvh] w-full overflow-y-auto bg-[radial-gradient(ellipse_at_top,#2a2117,#0d0b09)] px-3 sm:px-6 flex justify-center items-start sm:items-center">
+      <div className="hud-panel rounded-2xl w-full max-w-3xl p-4 sm:p-7 space-y-4 sm:space-y-5 my-auto">
+        <div className="text-center space-y-1">
+          <div className="inline-flex items-center gap-2 text-[10px] sm:text-[11px] uppercase tracking-[0.22em] text-amber-400/90">
+            <span>8 Ages</span> • <span>4 Nations</span> • <span>Multiplayer RTS</span>
           </div>
-          <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-amber-100">Epochs of Dominion</h1>
-          <p className="text-xs sm:text-sm text-stone-400 max-w-lg mx-auto">
-            Lead your civilization from the Ancient Era to the Information Age over local Wi-Fi or online. Pure 60 FPS Canvas & Web Audio.
+          <h1 className="text-2xl sm:text-4xl font-black tracking-tight text-amber-100">Epochs of Dominion</h1>
+          <p className="text-xs text-stone-400 max-w-lg mx-auto">
+            Play over local Wi-Fi or online on desktop, tablet, or phone.
           </p>
           <div className="text-[11px] text-stone-400">
             Server:{' '}
@@ -254,6 +259,76 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
           <div className="bg-red-950/70 border border-red-500/50 rounded-lg px-3 py-2 text-xs text-red-200 text-center">{error}</div>
         )}
 
+        {/* Quick Join & Host placed high so phones can join immediately without scrolling far */}
+        <div className="grid sm:grid-cols-2 gap-3">
+          <div className="bg-stone-900/80 border border-sky-500/35 rounded-xl p-3.5 sm:p-4 flex flex-col justify-between space-y-2.5">
+            <div>
+              <div className="font-bold text-sm text-sky-200">Join with 4-Char Code</div>
+              <p className="text-[11px] text-stone-400 mt-0.5 mb-2">
+                Enter the host's room code to jump straight in.
+              </p>
+              <input
+                value={joinCode}
+                onChange={(e) => setJoinCode(e.target.value.toUpperCase().slice(0, 4))}
+                placeholder="ABCD"
+                autoCapitalize="characters"
+                autoCorrect="off"
+                enterKeyHint="go"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && joinCode.length >= 4 && connected) handleJoin();
+                }}
+                className="w-full bg-stone-800 border border-stone-600 rounded-xl px-4 py-2 text-center text-xl font-black tracking-[0.28em] text-amber-200 focus:outline-none focus:border-amber-400"
+              />
+            </div>
+            <button
+              disabled={!connected || joinCode.length < 4}
+              onClick={handleJoin}
+              className="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-stone-950 font-bold text-sm transition active:scale-95"
+            >
+              Join Match
+            </button>
+          </div>
+
+          <div className="bg-stone-900/80 border border-amber-500/30 rounded-xl p-3.5 sm:p-4 space-y-2.5">
+            <div className="font-bold text-sm text-amber-200">Create New Match</div>
+            <div className="flex gap-2">
+              <select
+                value={mapId}
+                onChange={(e) => setMapId(e.target.value as MapId)}
+                className="flex-1 bg-stone-800 border border-stone-700 rounded-lg px-2 py-2 text-sm sm:text-xs text-stone-100"
+              >
+                {MAP_LIST.map((m) => (
+                  <option key={m.id} value={m.id}>{m.name}</option>
+                ))}
+              </select>
+              <select
+                value={pacing}
+                onChange={(e) => setPacing(e.target.value as PacingMode)}
+                className="bg-stone-800 border border-stone-700 rounded-lg px-2 py-2 text-sm sm:text-xs text-stone-100"
+              >
+                <option value="standard">Standard</option>
+                <option value="blitz">Blitz (1.5x)</option>
+              </select>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-stone-300 cursor-pointer py-0.5">
+              <input
+                type="checkbox"
+                checked={wonderVictory}
+                onChange={(e) => setWonderVictory(e.target.checked)}
+                className="accent-amber-500 w-4 h-4"
+              />
+              Enable Wonder Victory (120s)
+            </label>
+            <button
+              disabled={!connected}
+              onClick={handleCreate}
+              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 font-bold text-sm transition active:scale-95"
+            >
+              Host Game
+            </button>
+          </div>
+        </div>
+
         {/* Name & Nation */}
         <div className="space-y-3">
           <div>
@@ -262,7 +337,7 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
               value={name}
               onChange={(e) => setName(e.target.value)}
               maxLength={18}
-              className="w-full bg-stone-900/90 border border-stone-700 rounded-xl px-3.5 py-2 text-sm text-stone-100 focus:outline-none focus:border-amber-400"
+              className="w-full bg-stone-900/90 border border-stone-700 rounded-xl px-3.5 py-2 text-base sm:text-sm text-stone-100 focus:outline-none focus:border-amber-400"
               placeholder="Your name"
             />
           </div>
@@ -297,70 +372,6 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
                 );
               })}
             </div>
-          </div>
-        </div>
-
-        {/* Create vs Join */}
-        <div className="grid sm:grid-cols-2 gap-4 pt-1">
-          <div className="bg-stone-900/75 border border-stone-700/60 rounded-xl p-4 space-y-3">
-            <div className="font-bold text-sm text-amber-200">Create New Match</div>
-            <div className="flex gap-2">
-              <select
-                value={mapId}
-                onChange={(e) => setMapId(e.target.value as MapId)}
-                className="flex-1 bg-stone-800 border border-stone-700 rounded-lg px-2 py-1.5 text-xs text-stone-100"
-              >
-                {MAP_LIST.map((m) => (
-                  <option key={m.id} value={m.id}>{m.name}</option>
-                ))}
-              </select>
-              <select
-                value={pacing}
-                onChange={(e) => setPacing(e.target.value as PacingMode)}
-                className="bg-stone-800 border border-stone-700 rounded-lg px-2 py-1.5 text-xs text-stone-100"
-              >
-                <option value="blitz">Blitz (2.5x)</option>
-                <option value="standard">Standard</option>
-              </select>
-            </div>
-            <label className="flex items-center gap-2 text-xs text-stone-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={wonderVictory}
-                onChange={(e) => setWonderVictory(e.target.checked)}
-                className="accent-amber-500"
-              />
-              Enable Wonder Victory (120s)
-            </label>
-            <button
-              disabled={!connected}
-              onClick={handleCreate}
-              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 font-bold text-sm transition active:scale-95"
-            >
-              Host Game
-            </button>
-          </div>
-
-          <div className="bg-stone-900/75 border border-stone-700/60 rounded-xl p-4 flex flex-col justify-between space-y-3">
-            <div>
-              <div className="font-bold text-sm text-sky-200 mb-1">Join with 4-Char Code</div>
-              <p className="text-[11px] text-stone-400 mb-3">
-                Enter the host's room code from another browser tab or tablet on the same Wi-Fi.
-              </p>
-              <input
-                value={joinCode}
-                onChange={(e) => setJoinCode(e.target.value.toUpperCase().slice(0, 4))}
-                placeholder="ABCD"
-                className="w-full bg-stone-800 border border-stone-600 rounded-xl px-4 py-2 text-center text-xl font-black tracking-[0.28em] text-amber-200 focus:outline-none focus:border-amber-400"
-              />
-            </div>
-            <button
-              disabled={!connected || joinCode.length < 4}
-              onClick={handleJoin}
-              className="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-stone-950 font-bold text-sm transition active:scale-95"
-            >
-              Join Match
-            </button>
           </div>
         </div>
       </div>

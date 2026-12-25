@@ -1,4 +1,4 @@
-import { AGES, MAP_HEIGHT, MAP_WIDTH, NATIONS, TILE_PX, BUILDINGS, canAfford } from '../../../shared/gameData';
+import { AGES, MAP_HEIGHT, MAP_WIDTH, NATIONS, TILE_PX, BUILDINGS, UNITS, canAfford } from '../../../shared/gameData';
 import type {
   BuildingState,
   BuildingType,
@@ -104,6 +104,9 @@ export class GameRenderer {
   private roadCanvas: HTMLCanvasElement | null = null;
   private roadCtx: CanvasRenderingContext2D | null = null;
   private roadSet = new Set<string>();
+  private fogExplored: Uint8Array | null = null;
+  private fogCanvas: HTMLCanvasElement | null = null;
+  private fogCtx: CanvasRenderingContext2D | null = null;
 
   private snapshot: GameSnapshot | null = null;
   private interpUnits = new Map<string, InterpUnit>();
@@ -175,6 +178,15 @@ export class GameRenderer {
     this.roadCanvas.height = map.height * TILE_PX;
     this.roadCtx = this.roadCanvas.getContext('2d');
     this.roadSet.clear();
+    this.fogExplored = new Uint8Array(map.width * map.height);
+    this.fogCanvas = document.createElement('canvas');
+    this.fogCanvas.width = map.width;
+    this.fogCanvas.height = map.height;
+    this.fogCtx = this.fogCanvas.getContext('2d');
+    if (this.fogCtx) {
+      this.fogCtx.fillStyle = 'rgba(7, 9, 13, 0.94)';
+      this.fogCtx.fillRect(0, 0, map.width, map.height);
+    }
     this.scorches = [];
     this.clampCamera();
     gameAssets.load().then(() => {
@@ -443,11 +455,83 @@ export class GameRenderer {
 
     this.rebuildSceneItems();
 
+    this.updateFogOfWar(snap);
+
     // Trigger VFX from authoritative events
     for (const ev of snap.events) {
       this.handleVisualEvent(ev);
       onEvent?.(ev);
     }
+  }
+
+  private updateFogOfWar(snap: GameSnapshot) {
+    if (!this.mapData || !this.fogCtx || !this.fogExplored || !this.myPlayerId) return;
+    const mapW = this.mapData.width;
+    const mapH = this.mapData.height;
+    const visible = new Uint8Array(mapW * mapH);
+    const pid = this.myPlayerId;
+
+    const revealCircle = (cx: number, cy: number, radius: number) => {
+      const r2 = radius * radius;
+      const x0 = Math.max(0, Math.floor(cx - radius));
+      const x1 = Math.min(mapW - 1, Math.ceil(cx + radius));
+      const y0 = Math.max(0, Math.floor(cy - radius));
+      const y1 = Math.min(mapH - 1, Math.ceil(cy + radius));
+      for (let y = y0; y <= y1; y++) {
+        const dy = y + 0.5 - cy;
+        for (let x = x0; x <= x1; x++) {
+          const dx = x + 0.5 - cx;
+          if (dx * dx + dy * dy <= r2) {
+            const i = y * mapW + x;
+            visible[i] = 1;
+            this.fogExplored[i] = 1;
+          }
+        }
+      }
+    };
+
+    // Owned territory is always visible
+    for (let i = 0; i < snap.territory.length && i < visible.length; i++) {
+      if (snap.territory[i] === pid) {
+        visible[i] = 1;
+        this.fogExplored[i] = 1;
+      }
+    }
+
+    // Owned buildings grant vision
+    for (const b of snap.buildings) {
+      if (b.ownerId !== pid) continue;
+      const v = BUILDINGS[b.type]?.vision ?? 5;
+      revealCircle(b.tx + b.size * 0.5, b.ty + b.size * 0.5, v);
+    }
+
+    // Owned units grant vision
+    for (const u of snap.units) {
+      if (u.ownerId !== pid) continue;
+      const v = UNITS[u.type]?.vision ?? 4;
+      revealCircle(u.x, u.y, v);
+    }
+
+    // Paint tiny mapW x mapH fog canvas (fast even on 8 GB M1 & tablets)
+    const img = this.fogCtx.createImageData(mapW, mapH);
+    const data = img.data;
+    for (let i = 0; i < visible.length; i++) {
+      const p = i * 4;
+      if (visible[i]) {
+        data[p + 3] = 0; // clear live vision
+      } else if (this.fogExplored[i]) {
+        data[p] = 9;
+        data[p + 1] = 12;
+        data[p + 2] = 18;
+        data[p + 3] = 112; // explored fog dim
+      } else {
+        data[p] = 7;
+        data[p + 1] = 9;
+        data[p + 2] = 13;
+        data[p + 3] = 238; // unexplored dark shroud
+      }
+    }
+    this.fogCtx.putImageData(img, 0, 0);
   }
 
   private rebuildSceneItems() {
@@ -1081,6 +1165,14 @@ export class GameRenderer {
         ctx.arc(p.x, p.y, p.size * (0.5 + 0.5 * a), 0, Math.PI * 2);
         ctx.fill();
       }
+      ctx.restore();
+    }
+
+    // 10b. Fog of War shroud (unexplored dark areas outside your mainland & vision)
+    if (this.fogCanvas) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(this.fogCanvas, 0, 0, worldW, worldH);
       ctx.restore();
     }
 
