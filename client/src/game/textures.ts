@@ -1,5 +1,8 @@
 import { TILE_PX } from '../../../shared/gameData';
-import type { AgeIndex, BuildingState, MapData, UnitState } from '../../../shared/types';
+import type { AgeIndex, BuildingState, MapData, TerrainType, UnitState } from '../../../shared/types';
+import type { GameAssets, LoadedSprite } from './assets';
+
+const AIRBASE_DASH = [8, 6];
 
 function hash2d(x: number, y: number): number {
   let n = Math.imul(x, 374761393) + Math.imul(y, 668265263);
@@ -7,44 +10,61 @@ function hash2d(x: number, y: number): number {
   return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
 }
 
-export function buildTerrainCanvas(map: MapData): HTMLCanvasElement {
-  const w = map.width * TILE_PX;
-  const h = map.height * TILE_PX;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
+export interface TerrainFeature {
+  type: 'forest' | 'mountain' | 'oil_patch';
+  tx: number;
+  ty: number;
+  bottomY: number;
+}
 
-  // Base terrain pass
+export function createTerrainFeatures(map: MapData): TerrainFeature[] {
+  const features: TerrainFeature[] = [];
   for (let y = 0; y < map.height; y++) {
     for (let x = 0; x < map.width; x++) {
-      const t = map.tiles[y * map.width + x];
+      const type = map.tiles[y * map.width + x];
+      if (type === 'forest' || type === 'mountain' || type === 'oil_patch') {
+        features.push({ type, tx: x, ty: y, bottomY: (y + 1) * TILE_PX });
+      }
+    }
+  }
+  return features;
+}
+
+export function buildTerrainCanvas(map: MapData, assets?: GameAssets): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = map.width * TILE_PX;
+  canvas.height = map.height * TILE_PX;
+  const ctx = canvas.getContext('2d')!;
+
+  for (let y = 0; y < map.height; y++) {
+    for (let x = 0; x < map.width; x++) {
+      const type = map.tiles[y * map.width + x];
+      const baseType: TerrainType = type === 'forest' || type === 'mountain' || type === 'oil_patch' ? 'grass' : type;
       const px = x * TILE_PX;
       const py = y * TILE_PX;
       const r = hash2d(x, y);
-
-      if (t === 'water') {
-        const g = ctx.createLinearGradient(px, py, px + TILE_PX, py + TILE_PX);
-        g.addColorStop(0, '#1d5d8f');
-        g.addColorStop(1, '#164b75');
-        ctx.fillStyle = g;
+      const sprite = assets?.getTerrain(baseType);
+      if (sprite) {
+        ctx.drawImage(sprite.image, px, py, TILE_PX, TILE_PX);
+      } else if (baseType === 'water') {
+        const water = ctx.createLinearGradient(px, py, px + TILE_PX, py + TILE_PX);
+        water.addColorStop(0, '#246c97');
+        water.addColorStop(0.55, '#1b5a83');
+        water.addColorStop(1, '#16496e');
+        ctx.fillStyle = water;
         ctx.fillRect(px, py, TILE_PX, TILE_PX);
-        // Subtle water ripple lines
-        ctx.strokeStyle = 'rgba(147, 210, 255, 0.24)';
-        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(164, 218, 245, 0.18)';
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.moveTo(px + 6 + r * 8, py + 14 + r * 10);
         ctx.quadraticCurveTo(px + 24, py + 10 + r * 8, px + 40, py + 16 + r * 10);
         ctx.stroke();
-      } else if (t === 'bridge') {
-        // Water beneath
-        ctx.fillStyle = '#195482';
+      } else if (baseType === 'bridge') {
+        ctx.fillStyle = '#1b5780';
         ctx.fillRect(px, py, TILE_PX, TILE_PX);
-        // Stone bridge deck
         ctx.fillStyle = '#9c9284';
         ctx.fillRect(px, py + 4, TILE_PX, TILE_PX - 8);
-        // Cobble joints
-        ctx.strokeStyle = 'rgba(55, 47, 38, 0.35)';
+        ctx.strokeStyle = 'rgba(55, 47, 38, 0.3)';
         ctx.lineWidth = 1;
         for (let bx = 8; bx < TILE_PX; bx += 12) {
           ctx.beginPath();
@@ -52,148 +72,132 @@ export function buildTerrainCanvas(map: MapData): HTMLCanvasElement {
           ctx.lineTo(px + bx, py + TILE_PX - 4);
           ctx.stroke();
         }
-        // Parapets
         ctx.fillStyle = '#b9afa0';
         ctx.fillRect(px, py + 2, TILE_PX, 5);
         ctx.fillRect(px, py + TILE_PX - 7, TILE_PX, 5);
-        ctx.fillStyle = '#6f665a';
-        ctx.fillRect(px, py + 6, TILE_PX, 2);
-        ctx.fillRect(px, py + TILE_PX - 8, TILE_PX, 2);
-      } else if (t === 'plateau') {
+      } else if (baseType === 'plateau') {
         const shade = Math.round((r - 0.5) * 14);
         ctx.fillStyle = `rgb(${128 + shade}, ${148 + shade}, ${84 + shade})`;
         ctx.fillRect(px, py, TILE_PX, TILE_PX);
-        ctx.strokeStyle = 'rgba(218, 198, 128, 0.18)';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(px + 0.5, py + 0.5, TILE_PX - 1, TILE_PX - 1);
       } else {
-        // Lush warm rolling grass
         const shade = Math.round((r - 0.5) * 16);
         ctx.fillStyle = `rgb(${92 + shade}, ${128 + shade}, ${72 + shade})`;
         ctx.fillRect(px, py, TILE_PX, TILE_PX);
-        // Tiny organic blades/specks
         if (r > 0.35) {
-          ctx.fillStyle = 'rgba(130, 170, 96, 0.25)';
+          ctx.fillStyle = 'rgba(130, 170, 96, 0.23)';
           ctx.beginPath();
           ctx.arc(px + 10 + r * 28, py + 12 + ((r * 7) % 1) * 24, 3 + r * 2, 0, Math.PI * 2);
           ctx.fill();
         }
       }
 
-      // Riverbank sandy edge
-      if (t !== 'water' && t !== 'bridge') {
-        const leftW = x > 0 && map.tiles[y * map.width + x - 1] === 'water';
-        const rightW = x < map.width - 1 && map.tiles[y * map.width + x + 1] === 'water';
-        ctx.fillStyle = 'rgba(196, 178, 132, 0.5)';
-        if (leftW) ctx.fillRect(px, py, 6, TILE_PX);
-        if (rightW) ctx.fillRect(px + TILE_PX - 6, py, 6, TILE_PX);
-      }
-    }
-  }
-
-  // Subtle cartographic grid lines
-  ctx.strokeStyle = 'rgba(28, 38, 22, 0.14)';
-  ctx.lineWidth = 1;
-  for (let x = 0; x <= map.width; x++) {
-    ctx.beginPath();
-    ctx.moveTo(x * TILE_PX + 0.5, 0);
-    ctx.lineTo(x * TILE_PX + 0.5, h);
-    ctx.stroke();
-  }
-  for (let y = 0; y <= map.height; y++) {
-    ctx.beginPath();
-    ctx.moveTo(0, y * TILE_PX + 0.5);
-    ctx.lineTo(w, y * TILE_PX + 0.5);
-    ctx.stroke();
-  }
-
-  // Resource features pass (forests, mountains, oil patches)
-  for (let y = 0; y < map.height; y++) {
-    for (let x = 0; x < map.width; x++) {
-      const t = map.tiles[y * map.width + x];
-      const cx = x * TILE_PX + TILE_PX * 0.5;
-      const cy = y * TILE_PX + TILE_PX * 0.5;
-      const r = hash2d(x + 17, y + 31);
-
-      if (t === 'forest') {
-        // Soft canopy shadow
-        ctx.fillStyle = 'rgba(18, 32, 16, 0.34)';
-        ctx.beginPath();
-        ctx.ellipse(cx + 3, cy + 5, 19, 15, 0, 0, Math.PI * 2);
-        ctx.fill();
-        // 3 layered pine/oak canopies
-        const trees = [
-          { ox: -9, oy: -4, rad: 11, col: '#2d5a34' },
-          { ox: 9, oy: -2, rad: 10, col: '#274f2d' },
-          { ox: 0, oy: 6, rad: 12, col: '#356b3d' },
-        ];
-        for (const tr of trees) {
-          ctx.fillStyle = '#4e3522';
-          ctx.fillRect(cx + tr.ox - 2, cy + tr.oy + 4, 4, 7);
-          ctx.fillStyle = tr.col;
-          ctx.beginPath();
-          ctx.arc(cx + tr.ox + (r - 0.5) * 3, cy + tr.oy, tr.rad, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = 'rgba(120, 185, 108, 0.28)';
-          ctx.beginPath();
-          ctx.arc(cx + tr.ox - 3, cy + tr.oy - 3, tr.rad * 0.52, 0, Math.PI * 2);
-          ctx.fill();
+      if (type !== 'water' && type !== 'bridge') {
+        if (isTile(map, x - 1, y, 'water')) paintSoftEdge(ctx, px, py, TILE_PX, 'left', 'rgba(199, 183, 141, 0.42)');
+        if (isTile(map, x + 1, y, 'water')) paintSoftEdge(ctx, px, py, TILE_PX, 'right', 'rgba(199, 183, 141, 0.42)');
+        if (isTile(map, x, y - 1, 'water')) paintSoftEdge(ctx, px, py, TILE_PX, 'top', 'rgba(199, 183, 141, 0.38)');
+        if (isTile(map, x, y + 1, 'water')) paintSoftEdge(ctx, px, py, TILE_PX, 'bottom', 'rgba(199, 183, 141, 0.38)');
+        if (type !== 'forest') {
+          if (isTile(map, x - 1, y, 'forest')) paintSoftEdge(ctx, px, py, TILE_PX, 'left', 'rgba(31, 65, 35, 0.22)');
+          if (isTile(map, x + 1, y, 'forest')) paintSoftEdge(ctx, px, py, TILE_PX, 'right', 'rgba(31, 65, 35, 0.22)');
+          if (isTile(map, x, y - 1, 'forest')) paintSoftEdge(ctx, px, py, TILE_PX, 'top', 'rgba(31, 65, 35, 0.22)');
+          if (isTile(map, x, y + 1, 'forest')) paintSoftEdge(ctx, px, py, TILE_PX, 'bottom', 'rgba(31, 65, 35, 0.22)');
         }
-      } else if (t === 'mountain') {
-        // Shadow base
-        ctx.fillStyle = 'rgba(20, 20, 20, 0.32)';
-        ctx.beginPath();
-        ctx.ellipse(cx + 3, cy + 12, 21, 9, 0, 0, Math.PI * 2);
-        ctx.fill();
-        // Main jagged peak
-        ctx.fillStyle = '#6c7078';
-        ctx.beginPath();
-        ctx.moveTo(cx - 21, cy + 14);
-        ctx.lineTo(cx - 4, cy - 17);
-        ctx.lineTo(cx + 21, cy + 14);
-        ctx.closePath();
-        ctx.fill();
-        // Shaded right facet
-        ctx.fillStyle = '#4f545c';
-        ctx.beginPath();
-        ctx.moveTo(cx - 4, cy - 17);
-        ctx.lineTo(cx + 5, cy + 14);
-        ctx.lineTo(cx + 21, cy + 14);
-        ctx.closePath();
-        ctx.fill();
-        // Snow cap
-        ctx.fillStyle = '#e6eaf0';
-        ctx.beginPath();
-        ctx.moveTo(cx - 4, cy - 17);
-        ctx.lineTo(cx - 10, cy - 6);
-        ctx.lineTo(cx - 3, cy - 8);
-        ctx.lineTo(cx + 2, cy - 5);
-        ctx.closePath();
-        ctx.fill();
-        // Glinting ore vein
-        ctx.fillStyle = '#cbd5e1';
-        ctx.fillRect(cx - 9, cy + 4, 4, 3);
-        ctx.fillRect(cx + 4, cy + 7, 3, 3);
-      } else if (t === 'oil_patch') {
-        ctx.fillStyle = '#1b1d24';
-        ctx.beginPath();
-        ctx.ellipse(cx, cy + 2, 16, 11, 0.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#0c0d12';
-        ctx.beginPath();
-        ctx.ellipse(cx - 2, cy + 1, 11, 7, 0.2, 0, Math.PI * 2);
-        ctx.fill();
-        // Iridescent sheen
-        ctx.strokeStyle = 'rgba(94, 154, 196, 0.45)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(cx - 4, cy - 1, 6, 0.4, 2.2);
-        ctx.stroke();
       }
     }
   }
-
   return canvas;
+}
+
+export function drawTerrainFeature(ctx: CanvasRenderingContext2D, feature: TerrainFeature, assets?: GameAssets) {
+  const px = feature.tx * TILE_PX;
+  const py = feature.ty * TILE_PX;
+  const cx = px + TILE_PX * 0.5;
+  const cy = py + TILE_PX * 0.5;
+  const sprite = assets?.getTerrain(feature.type);
+  if (sprite) {
+    drawBottomCenteredSprite(ctx, sprite, cx, py + TILE_PX, TILE_PX * 1.65, TILE_PX * 1.55);
+    return;
+  }
+  const r = hash2d(feature.tx + 17, feature.ty + 31);
+  if (feature.type === 'forest') {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.28)';
+    ctx.shadowBlur = 7;
+    ctx.fillStyle = 'rgba(18, 32, 16, 0.24)';
+    ctx.beginPath();
+    ctx.ellipse(cx + 3, cy + 6, 22, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    drawCanopy(ctx, cx - 9 + (r - 0.5) * 3, cy - 4, 11, '#2d5a34');
+    drawCanopy(ctx, cx + 9 + (r - 0.5) * 3, cy - 2, 10, '#274f2d');
+    drawCanopy(ctx, cx, cy + 6, 12, '#356b3d');
+  } else if (feature.type === 'mountain') {
+    ctx.fillStyle = 'rgba(20, 20, 20, 0.3)';
+    ctx.beginPath();
+    ctx.ellipse(cx + 3, cy + 12, 22, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#6c7078';
+    ctx.beginPath();
+    ctx.moveTo(cx - 22, cy + 14); ctx.lineTo(cx - 4, cy - 18); ctx.lineTo(cx + 22, cy + 14);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#4f545c';
+    ctx.beginPath();
+    ctx.moveTo(cx - 4, cy - 18); ctx.lineTo(cx + 5, cy + 14); ctx.lineTo(cx + 22, cy + 14);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#e6eaf0';
+    ctx.beginPath();
+    ctx.moveTo(cx - 4, cy - 18); ctx.lineTo(cx - 10, cy - 6); ctx.lineTo(cx - 3, cy - 8); ctx.lineTo(cx + 2, cy - 5);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(cx - 9, cy + 4, 4, 3); ctx.fillRect(cx + 4, cy + 7, 3, 3);
+  } else {
+    ctx.fillStyle = '#1b1d24';
+    ctx.beginPath(); ctx.ellipse(cx, cy + 2, 17, 11, 0.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#0c0d12';
+    ctx.beginPath(); ctx.ellipse(cx - 2, cy + 1, 11, 7, 0.2, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(94, 154, 196, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx - 4, cy - 1, 6, 0.4, 2.2); ctx.stroke();
+  }
+}
+
+function drawCanopy(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, color: string) {
+  ctx.fillStyle = '#4e3522'; ctx.fillRect(x - 2, y + 4, 4, 7);
+  ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(120, 185, 108, 0.25)'; ctx.beginPath(); ctx.arc(x - 3, y - 3, radius * 0.52, 0, Math.PI * 2); ctx.fill();
+}
+
+function isTile(map: MapData, x: number, y: number, type: TerrainType): boolean {
+  return x >= 0 && x < map.width && y >= 0 && y < map.height && map.tiles[y * map.width + x] === type;
+}
+
+function paintSoftEdge(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  tileSize: number,
+  edge: 'left' | 'right' | 'top' | 'bottom',
+  color: string,
+) {
+  const spread = 13;
+  let gradient: CanvasGradient;
+  if (edge === 'left') {
+    gradient = ctx.createLinearGradient(x, y, x + spread, y);
+    gradient.addColorStop(0, color); gradient.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gradient; ctx.fillRect(x, y, spread, tileSize);
+  } else if (edge === 'right') {
+    gradient = ctx.createLinearGradient(x + tileSize, y, x + tileSize - spread, y);
+    gradient.addColorStop(0, color); gradient.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gradient; ctx.fillRect(x + tileSize - spread, y, spread, tileSize);
+  } else if (edge === 'top') {
+    gradient = ctx.createLinearGradient(x, y, x, y + spread);
+    gradient.addColorStop(0, color); gradient.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gradient; ctx.fillRect(x, y, tileSize, spread);
+  } else {
+    gradient = ctx.createLinearGradient(x, y + tileSize, x, y + tileSize - spread);
+    gradient.addColorStop(0, color); gradient.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gradient; ctx.fillRect(x, y + tileSize - spread, tileSize, spread);
+  }
 }
 
 export function drawBuildingSilhouette(
@@ -206,15 +210,20 @@ export function drawBuildingSilhouette(
   pw: number,
   ph: number,
   timeSec: number,
+  assets?: GameAssets,
 ) {
   const cx = px + pw * 0.5;
   const cy = py + ph * 0.5;
 
   // Ground contact shadow
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
+  ctx.shadowBlur = 7;
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
   ctx.beginPath();
-  ctx.ellipse(cx + 2, py + ph - 6, pw * 0.45, ph * 0.16, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx + 2, py + ph - 4, pw * 0.44, Math.max(4, ph * 0.11), 0, 0, Math.PI * 2);
   ctx.fill();
+  ctx.restore();
 
   // Palette shifts across Ages
   const wallColor =
@@ -240,6 +249,19 @@ export function drawBuildingSilhouette(
     ctx.lineTo(px + 6, py + ph - 6 - sh);
     ctx.stroke();
     ctx.restore();
+    return;
+  }
+
+  const sprite = assets?.getBuilding(b.type, age);
+  if (sprite) {
+    drawBottomCenteredSprite(ctx, sprite, cx, py + ph, pw * 1.2, ph * 1.9);
+    if (b.damageFlash && b.damageFlash > 0) {
+      ctx.save();
+      ctx.globalAlpha = b.damageFlash * 0.55;
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(px + 4, py + 4, pw - 8, ph - 8);
+      ctx.restore();
+    }
     return;
   }
 
@@ -537,11 +559,9 @@ export function drawBuildingSilhouette(
       ctx.fillStyle = '#78716c';
       ctx.fillRect(px + 10, py + 10, pw - 20, ph - 18);
       // Corner bastions
-      const corners = [
-        [px + 5, py + 5], [px + pw - 21, py + 5],
-        [px + 5, py + ph - 23], [px + pw - 21, py + ph - 23],
-      ];
-      for (const [bx, by] of corners) {
+      for (let corner = 0; corner < 4; corner++) {
+        const bx = corner % 2 === 0 ? px + 5 : px + pw - 21;
+        const by = corner < 2 ? py + 5 : py + ph - 23;
         ctx.fillStyle = '#57534e';
         ctx.fillRect(bx, by, 16, 16);
         ctx.fillStyle = roofColor;
@@ -557,7 +577,7 @@ export function drawBuildingSilhouette(
       ctx.fillStyle = '#334155';
       ctx.fillRect(px + 4, py + ph - 28, pw - 8, 22);
       ctx.strokeStyle = '#fbbf24';
-      ctx.setLineDash([8, 6]);
+      ctx.setLineDash(AIRBASE_DASH);
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(px + 8, py + ph - 17);
@@ -632,38 +652,47 @@ export function drawUnitSprite(
   sy: number,
   timeSec: number,
   selected: boolean,
+  assets?: GameAssets,
 ) {
   const isAir = u.type === 'fighter' || u.type === 'bomber';
   const r = u.type === 'siege' || u.type === 'caravan' || u.type === 'cavalry' ? 11 : u.type === 'bomber' ? 13 : 9;
 
-  // Selection ring
-  if (selected) {
-    ctx.strokeStyle = '#fde047';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.ellipse(sx, sy + 2, r + 5, r + 2, 0, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
   // Shadow (offset more for aircraft)
-  ctx.fillStyle = isAir ? 'rgba(0,0,0,0.25)' : 'rgba(0,0,0,0.34)';
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.4)';
+  ctx.shadowBlur = 5;
+  ctx.fillStyle = isAir ? 'rgba(0,0,0,0.18)' : 'rgba(0,0,0,0.22)';
   ctx.beginPath();
-  ctx.ellipse(sx + (isAir ? 10 : 1), sy + (isAir ? 18 : 5), r * 0.9, r * 0.45, 0, 0, Math.PI * 2);
+  ctx.ellipse(sx + (isAir ? 10 : 1), sy + (isAir ? 18 : 5), r * 1.1, r * 0.42, 0, 0, Math.PI * 2);
   ctx.fill();
+  ctx.restore();
 
   ctx.save();
   const bob = u.type === 'caravan' ? Math.sin(timeSec * 8 + sx * 0.1) * 1.8 : 0;
   const lunge = u.recoil * 4;
   ctx.translate(sx + Math.cos(u.facing) * lunge, sy + Math.sin(u.facing) * lunge + bob);
 
-  // Attrition red pulse ring
-  if (u.attritionActive) {
-    const a = 0.4 + Math.sin(timeSec * 10) * 0.35;
-    ctx.strokeStyle = `rgba(239, 68, 68, ${a})`;
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(0, 0, r + 4, 0, Math.PI * 2);
-    ctx.stroke();
+  const sprite = assets?.getUnit(u.type, age);
+  if (sprite) {
+    const lunge = u.recoil * 4;
+    const bob = u.type === 'caravan' ? Math.sin(timeSec * 8 + sx * 0.1) * 1.8 : 0;
+    const width = r * 3.2 * sprite.scale;
+    const height = r * 4.8 * sprite.scale;
+    ctx.drawImage(sprite.image, -width * 0.5 + Math.cos(u.facing) * lunge, 5 + Math.sin(u.facing) * lunge + bob - height, width, height);
+    drawUnitRings(ctx, u, r, selected, timeSec);
+    ctx.restore();
+    if (selected || u.hp < u.maxHp) {
+      const bw = 22;
+      const bh = 3.5;
+      const bx = sx - bw * 0.5;
+      const by = sy - r - 8;
+      const pct = Math.max(0, Math.min(1, u.hp / u.maxHp));
+      ctx.fillStyle = 'rgba(0,0,0,0.72)';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.fillStyle = pct > 0.55 ? '#22c55e' : pct > 0.28 ? '#f59e0b' : '#ef4444';
+      ctx.fillRect(bx, by, bw * pct, bh);
+    }
+    return;
   }
 
   switch (u.type) {
@@ -784,6 +813,7 @@ export function drawUnitSprite(
     }
   }
 
+  drawUnitRings(ctx, u, r, selected, timeSec);
   ctx.restore();
 
   // HP bar (shown when damaged or selected)
@@ -798,4 +828,37 @@ export function drawUnitSprite(
     ctx.fillStyle = pct > 0.55 ? '#22c55e' : pct > 0.28 ? '#f59e0b' : '#ef4444';
     ctx.fillRect(bx, by, bw * pct, bh);
   }
+}
+
+function drawUnitRings(ctx: CanvasRenderingContext2D, unit: UnitState, radius: number, selected: boolean, timeSec: number) {
+  if (unit.attritionActive) {
+    const alpha = 0.4 + Math.sin(timeSec * 10) * 0.35;
+    ctx.strokeStyle = `rgba(239, 68, 68, ${alpha})`;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(0, 4, radius + 4, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  if (selected) {
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(0, 5, radius + 5, radius + 2, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+function drawBottomCenteredSprite(
+  ctx: CanvasRenderingContext2D,
+  sprite: LoadedSprite,
+  centerX: number,
+  groundY: number,
+  maxWidth: number,
+  maxHeight: number,
+) {
+  const image = sprite.image;
+  const fit = Math.min(maxWidth / image.naturalWidth, maxHeight / image.naturalHeight) * sprite.scale;
+  const width = image.naturalWidth * fit;
+  const height = image.naturalHeight * fit;
+  ctx.drawImage(image, centerX - width * 0.5, groundY - height, width, height);
 }

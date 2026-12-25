@@ -5,10 +5,22 @@ import type {
   GameEvent,
   GameSnapshot,
   MapData,
+  PlayerState,
   RoadTileUpdate,
   UnitState,
 } from '../../../shared/types';
-import { buildTerrainCanvas, drawBuildingSilhouette, drawUnitSprite } from './textures';
+import { gameAssets } from './assets';
+import {
+  buildTerrainCanvas,
+  createTerrainFeatures,
+  drawBuildingSilhouette,
+  drawTerrainFeature,
+  drawUnitSprite,
+  type TerrainFeature,
+} from './textures';
+
+const TERRITORY_DASH = [7, 4];
+const ROUTE_DASH = [10, 6];
 
 interface Particle {
   active: boolean;
@@ -59,6 +71,19 @@ interface InterpUnit {
   x: number;
   y: number;
   state: UnitState;
+  sceneItem: SceneItem;
+}
+
+interface SceneItem {
+  kind: 'terrain' | 'building' | 'unit';
+  sortY: number;
+  feature?: TerrainFeature;
+  building?: BuildingState;
+  unit?: InterpUnit;
+}
+
+function compareSceneItems(a: SceneItem, b: SceneItem): number {
+  return a.sortY - b.sortY;
 }
 
 export interface CameraState {
@@ -72,6 +97,10 @@ export class GameRenderer {
   private ctx: CanvasRenderingContext2D;
   private mapData: MapData | null = null;
   private terrainCanvas: HTMLCanvasElement | null = null;
+  private terrainSceneItems: SceneItem[] = [];
+  private sceneItems: SceneItem[] = [];
+  private buildingSceneItems = new Map<string, SceneItem>();
+  private playerById = new Map<string, PlayerState>();
   private roadCanvas: HTMLCanvasElement | null = null;
   private roadCtx: CanvasRenderingContext2D | null = null;
   private roadSet = new Set<string>();
@@ -114,11 +143,17 @@ export class GameRenderer {
   private fpsSamples: number[] = [];
   public fps = 60;
   private myPlayerId: string | null = null;
+  private vignette: CanvasGradient | null = null;
+  private vignetteWidth = 0;
+  private vignetteHeight = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false })!;
     this.resize();
+    gameAssets.load().then(() => {
+      if (this.mapData) this.terrainCanvas = buildTerrainCanvas(this.mapData, gameAssets);
+    });
   }
 
   setPlayerId(id: string | null) {
@@ -127,7 +162,13 @@ export class GameRenderer {
 
   setMap(map: MapData) {
     this.mapData = map;
-    this.terrainCanvas = buildTerrainCanvas(map);
+    this.terrainCanvas = buildTerrainCanvas(map, gameAssets);
+    this.terrainSceneItems.length = 0;
+    for (const feature of createTerrainFeatures(map)) {
+      this.terrainSceneItems.push({ kind: 'terrain', sortY: feature.bottomY, feature });
+    }
+    this.buildingSceneItems.clear();
+    this.rebuildSceneItems();
     this.roadCanvas = document.createElement('canvas');
     this.roadCanvas.width = map.width * TILE_PX;
     this.roadCanvas.height = map.height * TILE_PX;
@@ -135,6 +176,9 @@ export class GameRenderer {
     this.roadSet.clear();
     this.scorches = [];
     this.clampCamera();
+    gameAssets.load().then(() => {
+      if (this.mapData === map) this.terrainCanvas = buildTerrainCanvas(map, gameAssets);
+    });
   }
 
   centerOnTile(tx: number, ty: number) {
@@ -151,8 +195,21 @@ export class GameRenderer {
       this.canvas.width = Math.round(w * dpr);
       this.canvas.height = Math.round(h * dpr);
       this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.cacheVignette(w, h);
     }
+    if (!this.vignette) this.cacheVignette(w, h);
     this.clampCamera();
+  }
+
+  private cacheVignette(width: number, height: number) {
+    if (this.vignette && width === this.vignetteWidth && height === this.vignetteHeight) return;
+    this.vignetteWidth = width;
+    this.vignetteHeight = height;
+    const radius = Math.hypot(width, height) * 0.68;
+    this.vignette = this.ctx.createRadialGradient(width * 0.5, height * 0.5, radius * 0.28, width * 0.5, height * 0.5, radius);
+    this.vignette.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    this.vignette.addColorStop(0.65, 'rgba(0, 0, 0, 0.02)');
+    this.vignette.addColorStop(1, 'rgba(8, 13, 18, 0.25)');
   }
 
   clampCamera() {
@@ -196,6 +253,8 @@ export class GameRenderer {
   applySnapshot(snap: GameSnapshot, onEvent?: (ev: GameEvent) => void) {
     this.snapshot = snap;
     this.lastSnapTime = performance.now();
+    this.playerById.clear();
+    for (const player of snap.players) this.playerById.set(player.id, player);
 
     // Roads delta / full
     if (snap.roads) {
@@ -217,8 +276,9 @@ export class GameRenderer {
         ex.currX = u.x;
         ex.currY = u.y;
         ex.state = u;
+        ex.sceneItem.unit = ex;
       } else {
-        this.interpUnits.set(u.id, {
+        const created: InterpUnit = {
           prevX: u.x,
           prevY: u.y,
           currX: u.x,
@@ -226,7 +286,10 @@ export class GameRenderer {
           x: u.x,
           y: u.y,
           state: u,
-        });
+          sceneItem: { kind: 'unit', sortY: u.y * TILE_PX + 5 },
+        };
+        created.sceneItem.unit = created;
+        this.interpUnits.set(u.id, created);
       }
     }
     for (const id of this.interpUnits.keys()) {
@@ -241,11 +304,33 @@ export class GameRenderer {
       this.selectedBuildingId = null;
     }
 
+    this.rebuildSceneItems();
+
     // Trigger VFX from authoritative events
     for (const ev of snap.events) {
       this.handleVisualEvent(ev);
       onEvent?.(ev);
     }
+  }
+
+  private rebuildSceneItems() {
+    this.sceneItems.length = 0;
+    for (const item of this.terrainSceneItems) this.sceneItems.push(item);
+    if (this.snapshot) {
+      for (const building of this.snapshot.buildings) {
+        let item = this.buildingSceneItems.get(building.id);
+        if (!item) {
+          item = { kind: 'building', sortY: 0 };
+          this.buildingSceneItems.set(building.id, item);
+        }
+        item.building = building;
+        this.sceneItems.push(item);
+      }
+      for (const id of this.buildingSceneItems.keys()) {
+        if (!this.snapshot.buildings.some((building) => building.id === id)) this.buildingSceneItems.delete(id);
+      }
+    }
+    for (const unit of this.interpUnits.values()) this.sceneItems.push(unit.sceneItem);
   }
 
   private paintRoadTile(r: RoadTileUpdate) {
@@ -493,30 +578,26 @@ export class GameRenderer {
 
     const snap = this.snapshot;
     if (snap) {
-      const playerMap = new Map(snap.players.map((p) => [p.id, p]));
-
       // Compute visible tile bounds for culling
       const minX = Math.max(0, Math.floor((this.camera.x - vw / (2 * this.camera.zoom)) / TILE_PX) - 1);
       const maxX = Math.min(MAP_WIDTH - 1, Math.ceil((this.camera.x + vw / (2 * this.camera.zoom)) / TILE_PX) + 1);
       const minY = Math.max(0, Math.floor((this.camera.y - vh / (2 * this.camera.zoom)) / TILE_PX) - 1);
       const maxY = Math.min(MAP_HEIGHT - 1, Math.ceil((this.camera.y + vh / (2 * this.camera.zoom)) / TILE_PX) + 1);
 
-      // 4. Smooth translucent territory fills + crisp dashed nation edges
+      // Territory color and borders stay underneath depth-sorted world objects.
       for (let y = minY; y <= maxY; y++) {
         for (let x = minX; x <= maxX; x++) {
           const ownerId = snap.territory[y * MAP_WIDTH + x];
           if (!ownerId) continue;
-          const p = playerMap.get(ownerId);
-          if (!p) continue;
+          const player = this.playerById.get(ownerId);
+          if (!player) continue;
           const px = x * TILE_PX;
           const py = y * TILE_PX;
-          ctx.fillStyle = NATIONS[p.nation].fillRgba;
+          ctx.fillStyle = NATIONS[player.nation].fillRgba;
           ctx.fillRect(px, py, TILE_PX, TILE_PX);
-
-          // Glowing dashed border edge where neighbor owner differs
-          ctx.strokeStyle = NATIONS[p.nation].borderColor;
+          ctx.strokeStyle = NATIONS[player.nation].borderColor;
           ctx.lineWidth = 2.6;
-          ctx.setLineDash([7, 4]);
+          ctx.setLineDash(TERRITORY_DASH);
           if (y === 0 || snap.territory[(y - 1) * MAP_WIDTH + x] !== ownerId) {
             ctx.beginPath(); ctx.moveTo(px, py + 1); ctx.lineTo(px + TILE_PX, py + 1); ctx.stroke();
           }
@@ -533,7 +614,7 @@ export class GameRenderer {
       }
       ctx.setLineDash([]);
 
-      // 5. Caravan route line highlight when selected
+      // Selected caravan route highlight.
       for (const uid of this.selectedUnitIds) {
         const iu = this.interpUnits.get(uid);
         if (iu?.state.type === 'caravan' && iu.state.caravan) {
@@ -546,7 +627,7 @@ export class GameRenderer {
             const y2 = (c2.ty + c2.size * 0.5) * TILE_PX;
             ctx.strokeStyle = '#fbbf24';
             ctx.lineWidth = 3;
-            ctx.setLineDash([10, 6]);
+            ctx.setLineDash(ROUTE_DASH);
             ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
             ctx.setLineDash([]);
             ctx.fillStyle = '#0f172a';
@@ -561,70 +642,86 @@ export class GameRenderer {
         }
       }
 
-      // 6. Buildings (culled)
-      for (const b of snap.buildings) {
-        if (b.tx + b.size < minX || b.tx > maxX || b.ty + b.size < minY || b.ty > maxY) continue;
-        const p = playerMap.get(b.ownerId);
-        if (!p) continue;
-        const px = b.tx * TILE_PX;
-        const py = b.ty * TILE_PX;
-        const pw = b.size * TILE_PX;
-        const ph = b.size * TILE_PX;
-
-        if (b.id === this.selectedBuildingId) {
-          ctx.strokeStyle = '#fde047';
-          ctx.lineWidth = 3;
-          ctx.strokeRect(px - 2, py - 2, pw + 4, ph + 4);
-        }
-
-        drawBuildingSilhouette(ctx, b, p.age, p.color, px, py, pw, ph, timeSec);
-
-        // City name & size label
-        if (b.type === 'city' && b.built) {
-          const label = `${b.isCapital ? '★ ' : ''}${b.cityName ?? 'City'}`;
-          ctx.font = 'bold 11px sans-serif';
-          ctx.textAlign = 'center';
-          const tw = ctx.measureText(label).width + 10;
-          ctx.fillStyle = 'rgba(15, 13, 10, 0.76)';
-          ctx.fillRect(px + pw * 0.5 - tw * 0.5, py + ph - 2, tw, 16);
-          ctx.fillStyle = b.isCapital ? '#fde047' : '#f5f0e6';
-          ctx.fillText(label, px + pw * 0.5, py + ph + 10);
-        }
-
-        // Building HP bar if damaged or constructing
-        if (!b.built || b.hp < b.maxHp || b.id === this.selectedBuildingId) {
-          const bw = pw - 10;
-          const pct = b.built ? Math.max(0, b.hp / b.maxHp) : b.buildProgress;
-          ctx.fillStyle = 'rgba(0,0,0,0.72)';
-          ctx.fillRect(px + 5, py - 8, bw, 5);
-          ctx.fillStyle = b.built ? (pct > 0.5 ? '#22c55e' : '#ef4444') : '#f59e0b';
-          ctx.fillRect(px + 5, py - 8, bw * pct, 5);
+      // Painter's algorithm: trees, mountains, buildings, and ground units share one Y-sorted pass.
+      for (let i = 0; i < this.sceneItems.length; i++) {
+        const item = this.sceneItems[i];
+        if (item.kind === 'terrain') {
+          item.sortY = item.feature!.bottomY;
+        } else if (item.kind === 'building') {
+          const building = item.building!;
+          item.sortY = (building.ty + building.size) * TILE_PX;
+        } else {
+          item.sortY = item.unit!.y * TILE_PX + 5;
         }
       }
+      this.sceneItems.sort(compareSceneItems);
 
-      // 7. Ground units first, then aircraft
-      const airUnits: InterpUnit[] = [];
-      for (const iu of this.interpUnits.values()) {
-        if (iu.x < minX - 1 || iu.x > maxX + 1 || iu.y < minY - 1 || iu.y > maxY + 1) continue;
-        if (iu.state.type === 'fighter' || iu.state.type === 'bomber') {
-          airUnits.push(iu);
+      for (let i = 0; i < this.sceneItems.length; i++) {
+        const item = this.sceneItems[i];
+        if (item.kind === 'terrain') {
+          const feature = item.feature!;
+          if (feature.tx < minX - 1 || feature.tx > maxX + 1 || feature.ty < minY - 1 || feature.ty > maxY + 1) continue;
+          drawTerrainFeature(ctx, feature, gameAssets);
           continue;
         }
-        const p = playerMap.get(iu.state.ownerId);
-        if (!p) continue;
+        if (item.kind === 'building') {
+          const b = item.building!;
+          if (b.tx + b.size < minX || b.tx > maxX || b.ty + b.size < minY || b.ty > maxY) continue;
+          const player = this.playerById.get(b.ownerId);
+          if (!player) continue;
+          const px = b.tx * TILE_PX;
+          const py = b.ty * TILE_PX;
+          const pw = b.size * TILE_PX;
+          const ph = b.size * TILE_PX;
+          if (b.id === this.selectedBuildingId) {
+            ctx.strokeStyle = '#fde047';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(px - 2, py - 2, pw + 4, ph + 4);
+          }
+          drawBuildingSilhouette(ctx, b, player.age, player.color, px, py, pw, ph, timeSec, gameAssets);
+          if (b.type === 'city' && b.built) {
+            const label = `${b.isCapital ? '★ ' : ''}${b.cityName ?? 'City'}`;
+            ctx.font = 'bold 11px sans-serif';
+            ctx.textAlign = 'center';
+            const tw = ctx.measureText(label).width + 10;
+            ctx.fillStyle = 'rgba(15, 13, 10, 0.76)';
+            ctx.fillRect(px + pw * 0.5 - tw * 0.5, py + ph - 2, tw, 16);
+            ctx.fillStyle = b.isCapital ? '#fde047' : '#f5f0e6';
+            ctx.fillText(label, px + pw * 0.5, py + ph + 10);
+          }
+          if (!b.built || b.hp < b.maxHp || b.id === this.selectedBuildingId) {
+            const bw = pw - 10;
+            const pct = b.built ? Math.max(0, b.hp / b.maxHp) : b.buildProgress;
+            ctx.fillStyle = 'rgba(0,0,0,0.72)';
+            ctx.fillRect(px + 5, py - 8, bw, 5);
+            ctx.fillStyle = b.built ? (pct > 0.5 ? '#22c55e' : '#ef4444') : '#f59e0b';
+            ctx.fillRect(px + 5, py - 8, bw * pct, 5);
+          }
+          continue;
+        }
+
+        const iu = item.unit!;
+        if (iu.state.type === 'fighter' || iu.state.type === 'bomber') continue;
+        if (iu.x < minX - 1 || iu.x > maxX + 1 || iu.y < minY - 1 || iu.y > maxY + 1) continue;
+        const player = this.playerById.get(iu.state.ownerId);
+        if (!player) continue;
         drawUnitSprite(
-          ctx, iu.state, p.age, p.color,
+          ctx, iu.state, player.age, player.color,
           iu.x * TILE_PX, iu.y * TILE_PX,
-          timeSec, this.selectedUnitIds.has(iu.state.id),
+          timeSec, this.selectedUnitIds.has(iu.state.id), gameAssets,
         );
       }
-      for (const iu of airUnits) {
-        const p = playerMap.get(iu.state.ownerId);
-        if (!p) continue;
+
+      // Air units remain above ground silhouettes and use the existing screen-space altitude cue.
+      for (const iu of this.interpUnits.values()) {
+        if (iu.state.type !== 'fighter' && iu.state.type !== 'bomber') continue;
+        if (iu.x < minX - 1 || iu.x > maxX + 1 || iu.y < minY - 1 || iu.y > maxY + 1) continue;
+        const player = this.playerById.get(iu.state.ownerId);
+        if (!player) continue;
         drawUnitSprite(
-          ctx, iu.state, p.age, p.color,
+          ctx, iu.state, player.age, player.color,
           iu.x * TILE_PX, iu.y * TILE_PX,
-          timeSec, this.selectedUnitIds.has(iu.state.id),
+          timeSec, this.selectedUnitIds.has(iu.state.id), gameAssets,
         );
       }
 
@@ -736,6 +833,11 @@ export class GameRenderer {
     ctx.restore();
 
     // Screen-space overlays: box select marquee, touch hold ring, age-up glow, nuke whiteout
+    if (this.vignette) {
+      ctx.fillStyle = this.vignette;
+      ctx.fillRect(0, 0, vw, vh);
+    }
+
     if (this.boxSelect) {
       const { x0, y0, x1, y1 } = this.boxSelect;
       ctx.fillStyle = 'rgba(253, 224, 71, 0.14)';

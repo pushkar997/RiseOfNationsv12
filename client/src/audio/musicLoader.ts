@@ -9,8 +9,17 @@ export interface ExternalTrackManifest {
   loop?: boolean;
 }
 
+export const OPTIONAL_MUSIC_MANIFEST: ExternalTrackManifest[] = [
+  { mood: 'PEACE_START', url: '/audio/peace.ogg', loop: true },
+  { mood: 'WAR_ATTACK', url: '/audio/war.ogg', loop: true },
+  { mood: 'UNDER_ATTACK', url: '/audio/alarm.ogg', loop: true },
+  { mood: 'VICTORY', url: '/audio/victory.ogg', loop: true },
+  { mood: 'DEFEAT', url: '/audio/defeat.ogg', loop: true },
+];
+
 export class OptionalMusicLoader {
   private buffers = new Map<MusicMood, AudioBuffer>();
+  private loops = new Map<MusicMood, boolean>();
 
   async preload(ctx: AudioContext, manifest: ExternalTrackManifest[]): Promise<void> {
     await Promise.all(
@@ -21,6 +30,7 @@ export class OptionalMusicLoader {
           const arr = await res.arrayBuffer();
           const buf = await ctx.decodeAudioData(arr);
           this.buffers.set(entry.mood, buf);
+          this.loops.set(entry.mood, entry.loop ?? true);
         } catch {
           // Silently fall back to procedural synthesis
         }
@@ -30,5 +40,9 @@ export class OptionalMusicLoader {
 
   getBuffer(mood: MusicMood): AudioBuffer | undefined {
     return this.buffers.get(mood);
+  }
+
+  getLoop(mood: MusicMood): boolean {
+    return this.loops.get(mood) ?? true;
   }
 }

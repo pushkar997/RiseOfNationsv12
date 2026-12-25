@@ -1,6 +1,6 @@
 import type { NationId } from '../../../shared/types';
 import { NATIONS } from '../../../shared/gameData';
-import type { MusicMood } from './musicLoader';
+import { OPTIONAL_MUSIC_MANIFEST, OptionalMusicLoader, type MusicMood } from './musicLoader';
 
 export type SfxEvent =
   | 'ui_click'
@@ -50,6 +50,12 @@ const PEACE_NOTES = [293.66, 329.63, 392.0, 440.0, 493.88, 587.33, 659.25];
 const WAR_BASS = [146.83, 146.83, 130.81, 164.81, 146.83, 174.61, 130.81, 110.0];
 const URGENT_STRINGS = [220.0, 233.08, 220.0, 196.0];
 
+interface ActiveExternalTrack {
+  source: AudioBufferSourceNode;
+  gain: GainNode;
+  mood: MusicMood;
+}
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -74,6 +80,9 @@ export class AudioEngine {
   private lastSfxByKind = new Map<SfxEvent, number>();
   private droneOsc: OscillatorNode | null = null;
   private moodHoldUntil = 0;
+  private optionalMusic = new OptionalMusicLoader();
+  private externalTrack: ActiveExternalTrack | null = null;
+  private externalLoadStarted = false;
 
   getSettings(): AudioSettingsState {
     return { ...this.settings };
@@ -150,6 +159,8 @@ export class AudioEngine {
     this.startDrone();
     this.startMusicSequencer();
     this.unlocked = true;
+    this.applyMoodMusic(this.mood);
+    this.preloadExternalMusic();
   }
 
   private applyGains() {
@@ -189,26 +200,88 @@ export class AudioEngine {
     if (this.mood === nextMood) return;
     this.mood = nextMood;
 
+    this.applyMoodMusic(nextMood);
+  }
+
+  private applyMoodMusic(mood: MusicMood) {
     if (!this.ctx || !this.peaceGain || !this.warGain || !this.alertGain) return;
     const t = this.ctx.currentTime;
-    // Smooth 2.5s crossfade gains
-    if (nextMood === 'PEACE_START') {
+    const buffer = this.optionalMusic.getBuffer(mood);
+    if (buffer) {
+      this.startExternalTrack(mood, buffer, t);
+      this.fadeProceduralLayers(t);
+      return;
+    }
+
+    this.fadeExternalTrack(t);
+    if (mood === 'PEACE_START') {
       this.peaceGain.gain.setTargetAtTime(1.0, t, 0.7);
       this.warGain.gain.setTargetAtTime(0.0001, t, 0.7);
       this.alertGain.gain.setTargetAtTime(0.0001, t, 0.6);
-    } else if (nextMood === 'WAR_ATTACK') {
+    } else if (mood === 'WAR_ATTACK') {
       this.peaceGain.gain.setTargetAtTime(0.25, t, 0.7);
       this.warGain.gain.setTargetAtTime(1.0, t, 0.6);
       this.alertGain.gain.setTargetAtTime(0.0001, t, 0.5);
-    } else if (nextMood === 'UNDER_ATTACK') {
+    } else if (mood === 'UNDER_ATTACK') {
       this.peaceGain.gain.setTargetAtTime(0.15, t, 0.4);
       this.warGain.gain.setTargetAtTime(0.65, t, 0.4);
       this.alertGain.gain.setTargetAtTime(1.0, t, 0.25);
-    } else if (nextMood === 'VICTORY' || nextMood === 'DEFEAT') {
+    } else {
       this.peaceGain.gain.setTargetAtTime(0.0001, t, 0.4);
       this.warGain.gain.setTargetAtTime(0.0001, t, 0.4);
       this.alertGain.gain.setTargetAtTime(0.0001, t, 0.4);
-      this.playEndFanfare(nextMood === 'VICTORY');
+      this.playEndFanfare(mood === 'VICTORY');
+    }
+  }
+
+  private preloadExternalMusic() {
+    if (!this.ctx || this.externalLoadStarted) return;
+    this.externalLoadStarted = true;
+    const context = this.ctx;
+    void this.optionalMusic.preload(context, OPTIONAL_MUSIC_MANIFEST).then(() => {
+      if (this.ctx !== context || !this.unlocked) return;
+      const buffer = this.optionalMusic.getBuffer(this.mood);
+      if (buffer) {
+        const t = context.currentTime;
+        this.startExternalTrack(this.mood, buffer, t);
+        this.fadeProceduralLayers(t);
+      }
+    });
+  }
+
+  private startExternalTrack(mood: MusicMood, buffer: AudioBuffer, now: number) {
+    if (!this.ctx || !this.musicGain || this.externalTrack?.mood === mood) return;
+    this.fadeExternalTrack(now);
+    const source = this.ctx.createBufferSource();
+    const gain = this.ctx.createGain();
+    source.buffer = buffer;
+    source.loop = this.optionalMusic.getLoop(mood);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(1, now + 2.5);
+    source.connect(gain);
+    gain.connect(this.musicGain);
+    source.start(now);
+    this.externalTrack = { source, gain, mood };
+  }
+
+  private fadeExternalTrack(now: number) {
+    const track = this.externalTrack;
+    if (!track) return;
+    track.gain.gain.cancelAndHoldAtTime(now);
+    track.gain.gain.linearRampToValueAtTime(0.0001, now + 2.5);
+    try {
+      track.source.stop(now + 2.55);
+    } catch {
+      // The source may already have completed.
+    }
+    this.externalTrack = null;
+  }
+
+  private fadeProceduralLayers(now: number) {
+    if (!this.peaceGain || !this.warGain || !this.alertGain) return;
+    for (const gain of [this.peaceGain, this.warGain, this.alertGain]) {
+      gain.gain.cancelAndHoldAtTime(now);
+      gain.gain.linearRampToValueAtTime(0.0001, now + 2.5);
     }
   }
 
@@ -216,6 +289,7 @@ export class AudioEngine {
     if (this.musicTimer) window.clearInterval(this.musicTimer);
     this.musicTimer = window.setInterval(() => {
       if (!this.ctx || this.ctx.state !== 'running' || this.settings.muted) return;
+      if (this.externalTrack?.mood === this.mood) return;
       if (this.mood === 'VICTORY' || this.mood === 'DEFEAT') return;
 
       const s = this.stepIdx++;
@@ -507,6 +581,7 @@ export class AudioEngine {
 
   dispose() {
     if (this.musicTimer) window.clearInterval(this.musicTimer);
+    if (this.ctx) this.fadeExternalTrack(this.ctx.currentTime);
     this.droneOsc?.stop();
     this.ctx?.close().catch(() => {});
   }
