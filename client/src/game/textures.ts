@@ -105,6 +105,36 @@ export function buildTerrainCanvas(map: MapData, assets?: GameAssets): HTMLCanva
       }
     }
   }
+
+  // Organic multi-scale meadow patches (breaks up tile repetition so grass looks natural)
+  ctx.save();
+  const patchCount = Math.round((map.width * map.height) * 0.22);
+  for (let i = 0; i < patchCount; i++) {
+    const rx = hash2d(i * 13 + 3, i * 7 + 11) * canvas.width;
+    const ry = hash2d(i * 19 + 5, i * 11 + 17) * canvas.height;
+    const tx = Math.floor(rx / TILE_PX);
+    const ty = Math.floor(ry / TILE_PX);
+    if (tx < 0 || tx >= map.width || ty < 0 || ty >= map.height) continue;
+    const t = map.tiles[ty * map.width + tx];
+    if (t === 'water' || t === 'bridge') continue;
+    const rad = TILE_PX * (0.9 + hash2d(i, 99) * 1.6);
+    const tone = i % 3;
+    const col =
+      tone === 0
+        ? 'rgba(84, 128, 52, 0.20)'   // lush darker meadow green
+        : tone === 1
+          ? 'rgba(136, 168, 76, 0.17)' // warm sunlit grass patch
+          : 'rgba(118, 108, 64, 0.14)'; // subtle dry earth/moss patch
+    const grad = ctx.createRadialGradient(rx, ry, rad * 0.12, rx, ry, rad);
+    grad.addColorStop(0, col);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(rx, ry, rad, rad * 0.72, (hash2d(i, 41) - 0.5) * 0.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
   return canvas;
 }
 
@@ -215,15 +245,18 @@ export function drawBuildingSilhouette(
   const cx = px + pw * 0.5;
   const cy = py + ph * 0.5;
 
-  // Ground contact shadow
-  ctx.save();
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
-  ctx.shadowBlur = 7;
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
-  ctx.beginPath();
-  ctx.ellipse(cx + 2, py + ph - 4, pw * 0.44, Math.max(4, ph * 0.11), 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+  const hasBuildingSprite = b.built && Boolean(assets?.getBuilding(b.type, age));
+  if (!hasBuildingSprite) {
+    // Ground contact shadow for procedural fallback shapes only
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+    ctx.beginPath();
+    ctx.ellipse(cx + 2, py + ph - 4, pw * 0.44, Math.max(4, ph * 0.11), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 
   // Palette shifts across Ages
   const wallColor =
@@ -674,18 +707,40 @@ export function drawUnitSprite(
 
   const sprite = assets?.getUnit(u.type, age);
   if (sprite) {
-    const lunge = u.recoil * 4;
-    const bob = u.type === 'caravan' ? Math.sin(timeSec * 8 + sx * 0.1) * 1.8 : 0;
-    const width = r * 3.2 * sprite.scale;
-    const height = r * 4.8 * sprite.scale;
-    ctx.drawImage(sprite.image, -width * 0.5 + Math.cos(u.facing) * lunge, 5 + Math.sin(u.facing) * lunge + bob - height, width, height);
+    const speedMag = Math.hypot(u.vx, u.vy);
+    const walkBob = speedMag > 0.15 ? Math.abs(Math.sin(timeSec * 11 + sx * 0.08)) * 3.8 : 0;
+    const strideTilt = speedMag > 0.15 ? Math.sin(timeSec * 11 + sx * 0.08) * 0.095 : 0;
+    const img = sprite.image;
+    const targetH = (u.type === 'caravan' ? 46 : u.type === 'cavalry' ? 44 : 38) * sprite.scale;
+    const aspect = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1;
+    const width = targetH * aspect;
+    const height = targetH;
+    const flipX = Math.cos(u.facing) < -0.15 ? -1 : 1;
+    // Crisp nation color ring beneath unit sprite so ownership is unmistakable
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.28;
+    ctx.beginPath();
+    ctx.ellipse(0, 5, Math.max(10, width * 0.34), 5.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.92;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    ctx.restore();
+    ctx.save();
+    ctx.translate(0, 5 - walkBob);
+    ctx.rotate(strideTilt);
+    ctx.scale(flipX, 1);
+    ctx.drawImage(img, -width * 0.5, -height, width, height);
+    ctx.restore();
     drawUnitRings(ctx, u, r, selected, timeSec);
     ctx.restore();
     if (selected || u.hp < u.maxHp) {
-      const bw = 22;
+      const bw = 24;
       const bh = 3.5;
       const bx = sx - bw * 0.5;
-      const by = sy - r - 8;
+      const by = sy - height - 2;
       const pct = Math.max(0, Math.min(1, u.hp / u.maxHp));
       ctx.fillStyle = 'rgba(0,0,0,0.72)';
       ctx.fillRect(bx, by, bw, bh);
