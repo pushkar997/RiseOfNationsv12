@@ -66,6 +66,10 @@ export class AudioEngine {
   private alertGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private brownBuffer: AudioBuffer | null = null;
+  private caravanLoopBuffer: AudioBuffer | null = null;
+  private caravanLoopSource: AudioBufferSourceNode | null = null;
+  private caravanLoopGain: GainNode | null = null;
+  private movingCaravanCount = 0;
 
   private unlocked = false;
   private settings: AudioSettingsState = loadSettings();
@@ -154,6 +158,7 @@ export class AudioEngine {
       bd[i] = last * 3.0;
     }
     this.brownBuffer = brown;
+    this.caravanLoopBuffer = this.createCaravanLoopBuffer();
 
     this.applyGains();
     this.startDrone();
@@ -161,6 +166,87 @@ export class AudioEngine {
     this.unlocked = true;
     this.applyMoodMusic(this.mood);
     this.preloadExternalMusic();
+    this.syncCaravanLoop();
+  }
+
+  setCaravanMovingCount(count: number) {
+    const nextCount = Math.max(0, Math.floor(count));
+    if (nextCount === this.movingCaravanCount) return;
+    this.movingCaravanCount = nextCount;
+    this.syncCaravanLoop();
+  }
+
+  private createCaravanLoopBuffer(): AudioBuffer | null {
+    if (!this.ctx) return null;
+    const duration = 2.4;
+    const sampleRate = this.ctx.sampleRate;
+    const sampleCount = Math.floor(sampleRate * duration);
+    const buffer = this.ctx.createBuffer(1, sampleCount, sampleRate);
+    const samples = buffer.getChannelData(0);
+    let lowNoise = 0;
+    for (let i = 0; i < sampleCount; i++) {
+      const time = i / sampleRate;
+      const whiteNoise = Math.random() * 2 - 1;
+      lowNoise += (whiteNoise - lowNoise) * 0.018;
+      const wheelRumble = Math.sin(time * Math.PI * 2 * 1.25) * 0.03 + Math.sin(time * Math.PI * 2 * 2.5) * 0.012;
+      let clop = 0;
+      for (let beat = 0; beat < 4; beat++) {
+        const age = time - (0.3 + beat * 0.6);
+        if (age >= 0 && age < 0.075) {
+          const envelope = Math.exp(-age * 56);
+          clop += (Math.sin(age * Math.PI * 2 * 190) * 0.7 + (Math.random() * 2 - 1) * 0.28) * envelope;
+        }
+      }
+      samples[i] = lowNoise * 0.16 + wheelRumble + clop * 0.1;
+    }
+    return buffer;
+  }
+
+  private syncCaravanLoop() {
+    if (!this.unlocked || !this.ctx || !this.sfxGain || !this.caravanLoopBuffer) return;
+    const now = this.ctx.currentTime;
+    if (this.movingCaravanCount > 0) {
+      const targetGain = Math.min(0.16, 0.075 + Math.min(4, this.movingCaravanCount - 1) * 0.018);
+      if (this.caravanLoopSource && this.caravanLoopGain) {
+        this.caravanLoopGain.gain.setTargetAtTime(targetGain, now, 0.25);
+        return;
+      }
+      const source = this.ctx.createBufferSource();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+      source.buffer = this.caravanLoopBuffer;
+      source.loop = true;
+      filter.type = 'lowpass';
+      filter.frequency.value = 1500;
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(targetGain, now + 0.45);
+      source.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxGain);
+      source.onended = () => {
+        if (this.caravanLoopSource === source) {
+          this.caravanLoopSource = null;
+          this.caravanLoopGain = null;
+        }
+      };
+      source.start(now);
+      this.caravanLoopSource = source;
+      this.caravanLoopGain = gain;
+      return;
+    }
+
+    const source = this.caravanLoopSource;
+    const gain = this.caravanLoopGain;
+    if (!source || !gain) return;
+    gain.gain.cancelAndHoldAtTime(now);
+    gain.gain.linearRampToValueAtTime(0.0001, now + 0.5);
+    this.caravanLoopSource = null;
+    this.caravanLoopGain = null;
+    try {
+      source.stop(now + 0.55);
+    } catch {
+      // The loop may already be stopping.
+    }
   }
 
   private applyGains() {

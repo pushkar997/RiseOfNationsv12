@@ -8,6 +8,7 @@ export interface InputCallbacks {
   send: (msg: ClientMessage) => void;
   onSelectionChange: (unitIds: string[], buildingId: string | null) => void;
   onBuildPlaced: () => void;
+  onBuildPreview: (issue: string | null, hint: string | null) => void;
   onTargetFired: () => void;
   onSfx: (kind: 'unit_select' | 'move_order' | 'attack_order' | 'build_start') => void;
   onWarAction: () => void;
@@ -20,6 +21,7 @@ export class InputController {
   private cb: InputCallbacks;
 
   private activePointers = new Map<number, { x: number; y: number }>();
+  private consumedPointers = new Set<number>();
   private pointerDownPos = { x: 0, y: 0 };
   private isDraggingBox = false;
   private isPanning = false;
@@ -32,6 +34,8 @@ export class InputController {
   private lastTap = { ts: 0, x: 0, y: 0, unitType: '' };
   private keys = new Set<string>();
   private keyPanRaf = 0;
+  private lastBuildIssue: string | null = null;
+  private lastBuildHint: string | null = null;
 
   constructor(canvas: HTMLCanvasElement, renderer: GameRenderer, cb: InputCallbacks) {
     this.canvas = canvas;
@@ -87,6 +91,7 @@ export class InputController {
 
   private onKeyDown = (e: KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (e.code === 'Space') e.preventDefault();
     this.keys.add(e.code);
     if (e.code === 'Escape') {
       this.renderer.buildMode = null;
@@ -131,8 +136,8 @@ export class InputController {
       return;
     }
 
-    // Middle mouse button -> pan
-    if (e.button === 1) {
+    // Middle mouse, or Space + left mouse, pans the map.
+    if (e.button === 1 || (e.button === 0 && this.keys.has('Space'))) {
       this.isPanning = true;
       this.lastPanPos = pos;
       return;
@@ -155,9 +160,17 @@ export class InputController {
 
     // Build mode placement
     if (this.renderer.buildMode) {
+      this.consumedPointers.add(e.pointerId);
       const w = this.renderer.screenToWorld(pos.x, pos.y);
       const tx = Math.floor(w.tx);
       const ty = Math.floor(w.ty);
+      const issue = this.renderer.getBuildPlacementIssue(this.renderer.buildMode.type, tx, ty);
+      const hint = this.getBuildHint(this.renderer.buildMode.type, tx, ty);
+      this.renderer.buildMode.issue = issue;
+      this.renderer.buildMode.hint = hint;
+      this.renderer.buildMode.labelWidth = this.renderer.getBuildPreviewLabelWidth(issue ?? hint ?? 'Valid placement');
+      this.updateBuildPreview(issue, hint, true);
+      if (issue) return;
       const unitIds = Array.from(this.renderer.selectedUnitIds);
       this.cb.send({
         type: 'cmd_build',
@@ -174,6 +187,7 @@ export class InputController {
 
     // Missile / Air strike target mode
     if (this.renderer.targetMode) {
+      this.consumedPointers.add(e.pointerId);
       const w = this.renderer.screenToWorld(pos.x, pos.y);
       if (this.renderer.targetMode.kind === 'air_strike') {
         this.cb.send({
@@ -225,8 +239,16 @@ export class InputController {
 
     if (this.renderer.buildMode) {
       const w = this.renderer.screenToWorld(pos.x, pos.y);
-      this.renderer.buildMode.hoverTx = Math.floor(w.tx);
-      this.renderer.buildMode.hoverTy = Math.floor(w.ty);
+      const tx = Math.floor(w.tx);
+      const ty = Math.floor(w.ty);
+      this.renderer.buildMode.hoverTx = tx;
+      this.renderer.buildMode.hoverTy = ty;
+      const issue = this.renderer.getBuildPlacementIssue(this.renderer.buildMode.type, tx, ty);
+      const hint = this.getBuildHint(this.renderer.buildMode.type, tx, ty);
+      this.renderer.buildMode.issue = issue;
+      this.renderer.buildMode.hint = hint;
+      this.renderer.buildMode.labelWidth = this.renderer.getBuildPreviewLabelWidth(issue ?? hint ?? 'Valid placement');
+      this.updateBuildPreview(issue, hint);
     }
     if (this.renderer.targetMode) {
       const w = this.renderer.screenToWorld(pos.x, pos.y);
@@ -286,6 +308,8 @@ export class InputController {
     this.activePointers.delete(e.pointerId);
     this.cancelHold();
 
+    if (this.consumedPointers.delete(e.pointerId)) return;
+
     if (this.isPanning) {
       this.isPanning = false;
       return;
@@ -317,6 +341,24 @@ export class InputController {
       this.holdRaf = 0;
     }
     this.renderer.holdRing = null;
+  }
+
+  private getBuildHint(type: BuildingType, tx: number, ty: number): string | null {
+    if (type === 'woodcutter') {
+      const bonus = this.renderer.getWoodcutterForestBonusPercent(tx, ty);
+      return bonus > 0 ? `Forest bonus +${bonus}% timber` : 'Move closer to forest for a timber bonus';
+    }
+    if (type === 'mine') return 'Mountain nearby: metal production';
+    if (type === 'oil_well') return 'Oil deposit: oil production';
+    if (type === 'farm') return 'City radius: food production';
+    return 'Valid placement';
+  }
+
+  private updateBuildPreview(issue: string | null, hint: string | null, force = false) {
+    if (!force && issue === this.lastBuildIssue && hint === this.lastBuildHint) return;
+    this.lastBuildIssue = issue;
+    this.lastBuildHint = hint;
+    this.cb.onBuildPreview(issue, hint);
   }
 
   private selectInBox(sx0: number, sy0: number, sx1: number, sy1: number) {

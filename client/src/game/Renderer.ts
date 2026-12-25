@@ -1,4 +1,4 @@
-import { MAP_HEIGHT, MAP_WIDTH, NATIONS, TILE_PX, BUILDINGS } from '../../../shared/gameData';
+import { AGES, MAP_HEIGHT, MAP_WIDTH, NATIONS, TILE_PX, BUILDINGS, canAfford } from '../../../shared/gameData';
 import type {
   BuildingState,
   BuildingType,
@@ -131,7 +131,7 @@ export class GameRenderer {
   public selectedBuildingId: string | null = null;
   public boxSelect: { x0: number; y0: number; x1: number; y1: number } | null = null;
   public holdRing: { x: number; y: number; progress: number } | null = null;
-  public buildMode: { type: BuildingType; hoverTx: number; hoverTy: number } | null = null;
+  public buildMode: { type: BuildingType; hoverTx: number; hoverTy: number; issue?: string | null; hint?: string | null; labelWidth?: number } | null = null;
   public targetMode: { kind: 'missile_cruise' | 'missile_nuke' | 'air_strike'; hoverX: number; hoverY: number } | null = null;
 
   private shakeMag = 0;
@@ -263,6 +263,95 @@ export class GameRenderer {
 
   getSnapshot(): GameSnapshot | null {
     return this.snapshot;
+  }
+
+  getBuildPlacementIssue(type: BuildingType, tx: number, ty: number): string | null {
+    const map = this.mapData;
+    const snapshot = this.snapshot;
+    const player = snapshot?.players.find((candidate) => candidate.id === this.myPlayerId);
+    if (!map || !snapshot || !player) return 'Waiting for game state';
+    const def = BUILDINGS[type];
+    if (player.age < def.minAge) return `Requires ${AGES[def.minAge].name} Age`;
+    if (type === 'wonder' && !snapshot.wonderVictory) return 'Wonder victory is disabled';
+    if (tx < 0 || ty < 0 || tx + def.size > map.width || ty + def.size > map.height) return 'Outside the map';
+
+    for (let dy = 0; dy < def.size; dy++) {
+      for (let dx = 0; dx < def.size; dx++) {
+        const tile = map.tiles[(ty + dy) * map.width + tx + dx];
+        if (tile === 'water' || tile === 'bridge') return 'Choose solid land';
+        if (type === 'oil_well' && tile !== 'oil_patch') return 'Oil wells must cover an oil deposit';
+        if (tile === 'mountain' && type !== 'mine') return 'Mountains block this footprint';
+      }
+    }
+
+    if (type === 'mine') {
+      let nearMountain = false;
+      for (let dy = -1; dy <= 1 && !nearMountain; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = tx + dx;
+          const ny = ty + dy;
+          if (nx >= 0 && nx < map.width && ny >= 0 && ny < map.height && map.tiles[ny * map.width + nx] === 'mountain') {
+            nearMountain = true;
+            break;
+          }
+        }
+      }
+      if (!nearMountain) return 'Mines need a mountain nearby';
+    }
+
+    for (const building of snapshot.buildings) {
+      const overlap = tx < building.tx + building.size && tx + def.size > building.tx &&
+        ty < building.ty + building.size && ty + def.size > building.ty;
+      if (overlap) return 'Building footprints cannot overlap';
+    }
+
+    if (type === 'farm') {
+      let nearestCity: BuildingState | null = null;
+      let nearestDistance = Infinity;
+      for (const building of snapshot.buildings) {
+        if (building.ownerId !== player.id || building.type !== 'city') continue;
+        const distance = Math.hypot(building.tx + building.size * 0.5 - (tx + 0.5), building.ty + building.size * 0.5 - (ty + 0.5));
+        if (distance < nearestDistance) {
+          nearestDistance = distance;
+          nearestCity = building;
+        }
+      }
+      if (!nearestCity || nearestDistance > 6.5) return 'Farms must be within 6.5 tiles of your city';
+      let farmCount = 0;
+      const cityX = nearestCity.tx + nearestCity.size * 0.5;
+      const cityY = nearestCity.ty + nearestCity.size * 0.5;
+      for (const building of snapshot.buildings) {
+        if (building.ownerId === player.id && building.type === 'farm' &&
+          Math.hypot(building.tx + building.size * 0.5 - cityX, building.ty + building.size * 0.5 - cityY) <= 6.5) farmCount++;
+      }
+      if (farmCount >= 5) return 'This city already has 5 farms';
+    }
+
+    if (type !== 'city' && type !== 'mine' && type !== 'oil_well' && snapshot.territory[ty * map.width + tx] !== player.id) {
+      return 'Place this building inside your territory';
+    }
+    const cost = { ...def.cost };
+    const nation = NATIONS[player.nation];
+    if ((type === 'library' || type === 'university') && cost.timber) cost.timber = Math.round(cost.timber * nation.libUniTimberMult);
+    if (type === 'farm' && cost.timber) cost.timber = Math.round(cost.timber * nation.farmTimberMult);
+    if (!canAfford(player.resources, cost)) return 'Not enough resources';
+    return null;
+  }
+
+  getWoodcutterForestBonusPercent(tx: number, ty: number): number {
+    const map = this.mapData;
+    if (!map) return 0;
+    let forestTiles = 0;
+    for (let y = Math.max(0, ty - 2); y <= Math.min(map.height - 1, ty + 2); y++) {
+      for (let x = Math.max(0, tx - 2); x <= Math.min(map.width - 1, tx + 2); x++) {
+        if (map.tiles[y * map.width + x] === 'forest') forestTiles++;
+      }
+    }
+    return Math.min(50, forestTiles * 5);
+  }
+
+  getBuildPreviewLabelWidth(text: string): number {
+    return this.ctx.measureText(text).width + 16;
   }
 
   getInterpolatedUnits(): InterpUnit[] {
@@ -565,6 +654,10 @@ export class GameRenderer {
     const ctx = this.ctx;
     const vw = this.canvas.clientWidth || window.innerWidth;
     const vh = this.canvas.clientHeight || window.innerHeight;
+    let placementLabel: string | null = null;
+    let placementLabelX = 0;
+    let placementLabelY = 0;
+    let placementLabelValid = true;
 
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(0, 0, vw, vh);
@@ -847,11 +940,16 @@ export class GameRenderer {
       const px = this.buildMode.hoverTx * TILE_PX;
       const py = this.buildMode.hoverTy * TILE_PX;
       const pw = def.size * TILE_PX;
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
-      ctx.strokeStyle = '#38bdf8';
+      const valid = !this.buildMode.issue;
+      ctx.fillStyle = valid ? 'rgba(16, 185, 129, 0.24)' : 'rgba(239, 68, 68, 0.24)';
+      ctx.strokeStyle = valid ? '#34d399' : '#f87171';
       ctx.lineWidth = 2.5;
       ctx.fillRect(px, py, pw, pw);
       ctx.strokeRect(px, py, pw, pw);
+      placementLabel = this.buildMode.issue ?? this.buildMode.hint ?? 'Valid placement';
+      placementLabelX = ((px + pw * 0.5 - this.camera.x) * this.camera.zoom) + vw * 0.5;
+      placementLabelY = ((py - this.camera.y) * this.camera.zoom) + vh * 0.5 - 27;
+      placementLabelValid = valid;
     }
 
     // 12. Target reticle for Missile / Air strike
@@ -885,6 +983,18 @@ export class GameRenderer {
     if (this.vignette) {
       ctx.fillStyle = this.vignette;
       ctx.fillRect(0, 0, vw, vh);
+    }
+
+    if (placementLabel) {
+      ctx.font = 'bold 12px sans-serif';
+      ctx.textAlign = 'center';
+      const labelWidth = this.buildMode?.labelWidth ?? 120;
+      const labelX = Math.max(labelWidth * 0.5 + 8, Math.min(vw - labelWidth * 0.5 - 8, placementLabelX));
+      const labelY = Math.max(20, placementLabelY);
+      ctx.fillStyle = 'rgba(12, 16, 19, 0.88)';
+      ctx.fillRect(labelX - labelWidth * 0.5, labelY - 15, labelWidth, 20);
+      ctx.fillStyle = placementLabelValid ? '#a7f3d0' : '#fecaca';
+      ctx.fillText(placementLabel, labelX, labelY);
     }
 
     if (this.boxSelect) {

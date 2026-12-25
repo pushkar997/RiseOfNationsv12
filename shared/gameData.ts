@@ -349,7 +349,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     specialTechs: [],
     economic: true,
     maxGarrison: 0,
-    description: 'Timber drop-off & passive income near forests.',
+    description: 'Generates Timber. Nearby forests boost output up to 50%.',
   },
   mine: {
     type: 'mine',

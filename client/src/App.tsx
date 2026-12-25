@@ -40,6 +40,7 @@ export function App() {
   const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>([]);
   const [selectedBuildingId, setSelectedBuildingId] = useState<string | null>(null);
   const [activeBuildMode, setActiveBuildMode] = useState<BuildingType | null>(null);
+  const [buildPreview, setBuildPreview] = useState<{ issue: string | null; hint: string | null }>({ issue: null, hint: null });
   const [targetActive, setTargetActive] = useState<string | null>(null);
 
   const [techOpen, setTechOpen] = useState(false);
@@ -59,6 +60,18 @@ export function App() {
   const send = useCallback((msg: ClientMessage) => {
     gameSocket.send(msg);
   }, []);
+
+  const updateCaravanAudio = (gameSnapshot: GameSnapshot) => {
+    if (gameSnapshot.phase !== 'playing') {
+      audioEngine.setCaravanMovingCount(0);
+      return;
+    }
+    let movingCaravans = 0;
+    for (const unit of gameSnapshot.units) {
+      if (unit.type === 'caravan' && Math.hypot(unit.vx, unit.vy) > 0.2) movingCaravans++;
+    }
+    audioEngine.setCaravanMovingCount(movingCaravans);
+  };
 
   const handleServerEvent = useCallback((ev: GameEvent) => {
     const pid = playerIdRef.current;
@@ -123,6 +136,7 @@ export function App() {
           setMapData(msg.mapData);
           setLobby(null);
           setSnapshot(msg.snapshot);
+          updateCaravanAudio(msg.snapshot);
           audioEngine.setMood('PEACE_START');
           if (rendererRef.current) {
             rendererRef.current.setPlayerId(playerIdRef.current);
@@ -134,6 +148,7 @@ export function App() {
           break;
         case 'snapshot':
           setSnapshot(msg.snapshot);
+          updateCaravanAudio(msg.snapshot);
           rendererRef.current?.applySnapshot(msg.snapshot, handleServerEvent);
           if (msg.snapshot.phase === 'ended' && msg.snapshot.winner) {
             audioEngine.setMood(msg.snapshot.winner.playerId === playerIdRef.current ? 'VICTORY' : 'DEFEAT');
@@ -175,7 +190,12 @@ export function App() {
         setSelectedUnitIds(uIds);
         setSelectedBuildingId(bId);
       },
-      onBuildPlaced: () => setActiveBuildMode(null),
+      onBuildPlaced: () => {
+        setActiveBuildMode(null);
+        setBuildPreview({ issue: null, hint: null });
+      },
+      onBuildPreview: (issue, hint) => setBuildPreview((current) =>
+        current.issue === issue && current.hint === hint ? current : { issue, hint }),
       onTargetFired: () => setTargetActive(null),
       onSfx: (k) => audioEngine.play(k),
       onWarAction: () => audioEngine.setMood('WAR_ATTACK', 20),
@@ -243,16 +263,18 @@ export function App() {
 
   const enterBuildMode = (type: BuildingType | null) => {
     setActiveBuildMode(type);
+    setBuildPreview({ issue: null, hint: null });
     setTargetActive(null);
     if (rendererRef.current) {
       rendererRef.current.targetMode = null;
-      rendererRef.current.buildMode = type ? { type, hoverTx: 0, hoverTy: 0 } : null;
+      rendererRef.current.buildMode = type ? { type, hoverTx: 0, hoverTy: 0, issue: null, hint: null } : null;
     }
   };
 
   const enterTargetMode = (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | null, siloId?: string) => {
     setTargetActive(kind);
     setActiveBuildMode(null);
+    setBuildPreview({ issue: null, hint: null });
     activeSiloRef.current = siloId ?? null;
     if (rendererRef.current) {
       rendererRef.current.buildMode = null;
@@ -261,6 +283,7 @@ export function App() {
   };
 
   const returnToLobby = () => {
+    audioEngine.setCaravanMovingCount(0);
     gameSocket.clearSession();
     send({ type: 'leave_room' });
     setLobby(null);
@@ -367,13 +390,16 @@ export function App() {
           −
         </button>
       </div>
+      <div className="pointer-events-none fixed right-2.5 top-[calc(50%+82px)] z-20 max-w-[138px] rounded-lg border border-stone-600/70 bg-stone-950/75 px-2 py-1 text-center text-[9px] leading-tight text-stone-300 shadow-lg">
+        Zoom in to pan · Space + drag / touch
+      </div>
 
       {/* Placement / Targeting Banner */}
       {(activeBuildMode || targetActive) && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 hud-panel rounded-full px-4 py-1.5 text-xs font-bold text-amber-200 flex items-center gap-3">
-          <span>
+          <span className={activeBuildMode && buildPreview.issue ? 'text-red-300' : 'text-amber-200'}>
             {activeBuildMode
-              ? `Tap map to place ${activeBuildMode.replace('_', ' ')}`
+              ? (buildPreview.issue ?? buildPreview.hint ?? `Tap map to place ${activeBuildMode.replace('_', ' ')}`)
               : `Tap target location for ${targetActive?.replace('_', ' ')}`}
           </span>
           <button

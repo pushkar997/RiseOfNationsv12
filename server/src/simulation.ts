@@ -329,6 +329,16 @@ export class GameSimulation {
     return true;
   }
 
+  private getWoodcutterForestBonus(tx: number, ty: number): number {
+    let forestTiles = 0;
+    for (let y = Math.max(0, ty - 2); y <= Math.min(MAP_HEIGHT - 1, ty + 2); y++) {
+      for (let x = Math.max(0, tx - 2); x <= Math.min(MAP_WIDTH - 1, tx + 2); x++) {
+        if (this.mapData.tiles[y * MAP_WIDTH + x] === 'forest') forestTiles++;
+      }
+    }
+    return Math.min(0.5, forestTiles * 0.05);
+  }
+
   getBuildingMaxHp(player: PlayerState, type: BuildingType): number {
     const def = BUILDINGS[type];
     const nation = NATIONS[player.nation];
@@ -2009,7 +2019,7 @@ export class GameSimulation {
       } else if (b.type === 'farm') {
         p.ratesPer30s.food += 12 * this.getGatherMult(p, 'food') * mult;
       } else if (b.type === 'woodcutter') {
-        p.ratesPer30s.timber += 12 * this.getGatherMult(p, 'timber') * mult;
+        p.ratesPer30s.timber += 12 * this.getGatherMult(p, 'timber') * (1 + this.getWoodcutterForestBonus(b.tx, b.ty)) * mult;
       } else if (b.type === 'mine') {
         p.ratesPer30s.metal += 11 * this.getGatherMult(p, 'metal') * mult;
       } else if (b.type === 'oil_well') {
