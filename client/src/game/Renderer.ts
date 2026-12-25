@@ -543,9 +543,12 @@ export class GameRenderer {
         break;
       case 'cannon_boom':
         this.spawnProjectile('cannon', px, py, tpx, tpy);
-        this.shakeMag = Math.max(this.shakeMag, 2.5);
-        for (let i = 0; i < 6; i++) {
-          this.spawnParticle(tpx, tpy, (Math.random() - 0.5) * 55, (Math.random() - 0.5) * 55, 0.55, 9, '#fb923c');
+        this.shakeMag = Math.max(this.shakeMag, 3.2);
+        this.spawnParticle(tpx, tpy, 0, 0, 0.55, 10, '#fdba74', true);
+        for (let i = 0; i < 8; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const spd = 25 + Math.random() * 55;
+          this.spawnParticle(tpx, tpy, Math.cos(a) * spd, Math.sin(a) * spd, 0.6, 10, i % 3 === 0 ? '#fef08a' : '#f97316');
         }
         break;
       case 'building_complete':
@@ -556,9 +559,12 @@ export class GameRenderer {
         if (ev.text) this.spawnText(px, py - 18, `${ev.text} Ready`, '#fef08a');
         break;
       case 'building_destroy':
-        this.shakeMag = Math.max(this.shakeMag, 4.5);
-        for (let i = 0; i < 16; i++) {
-          this.spawnParticle(px, py, (Math.random() - 0.5) * 80, (Math.random() - 0.5) * 70 - 15, 0.9, 10, i % 2 === 0 ? '#78716c' : '#f97316');
+        this.shakeMag = Math.max(this.shakeMag, 5.5);
+        this.spawnParticle(px, py, 0, 0, 0.85, 16, '#fb923c', true);
+        for (let i = 0; i < 20; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const spd = 22 + Math.random() * 80;
+          this.spawnParticle(px, py, Math.cos(a) * spd, Math.sin(a) * spd - 16, 1.0, 12, i % 3 === 0 ? '#57534e' : i % 2 === 0 ? '#ef4444' : '#fb923c');
         }
         break;
       case 'unit_death':
@@ -585,18 +591,31 @@ export class GameRenderer {
         this.spawnParticle(px, py, 0, 0, 1.3, 18, ev.color ?? '#fde047', true);
         break;
       case 'missile_impact':
-        this.shakeMag = Math.max(this.shakeMag, 7);
-        this.spawnParticle(px, py, 0, 0, 0.9, 16, '#fb923c', true);
+        this.shakeMag = Math.max(this.shakeMag, 8.5);
+        this.spawnParticle(px, py, 0, 0, 1.05, 18, '#fb923c', true);
+        this.spawnParticle(px, py, 0, 0, 0.7, 10, '#fef08a', true);
+        for (let i = 0; i < 18; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const spd = 30 + Math.random() * 110;
+          this.spawnParticle(px, py, Math.cos(a) * spd, Math.sin(a) * spd - 12, 0.95, 13, i % 3 === 0 ? '#78716c' : '#f97316');
+        }
         break;
       case 'nuke_impact':
-        this.shakeMag = Math.max(this.shakeMag, 12);
-        this.whiteoutAlpha = 0.92;
-        this.spawnParticle(px, py, 0, 0, 1.8, 36, '#fef08a', true);
-        for (let i = 0; i < 24; i++) {
+        this.shakeMag = Math.max(this.shakeMag, 14);
+        this.whiteoutAlpha = 0.94;
+        // Double expanding shockwave rings
+        this.spawnParticle(px, py, 0, 0, 2.0, 38, '#fef08a', true);
+        this.spawnParticle(px, py, 0, 0, 1.4, 24, '#f97316', true);
+        // Fireball + rising mushroom cloud stem/cap
+        for (let i = 0; i < 28; i++) {
           const a = Math.random() * Math.PI * 2;
-          const spd = 40 + Math.random() * 140;
-          this.spawnParticle(px, py, Math.cos(a) * spd, Math.sin(a) * spd, 1.2, 16, '#f97316');
+          const spd = 40 + Math.random() * 160;
+          this.spawnParticle(px, py, Math.cos(a) * spd, Math.sin(a) * spd, 1.35, 18, i % 3 === 0 ? '#fde047' : '#ef4444');
         }
+        for (let i = 0; i < 14; i++) {
+          this.spawnParticle(px + (Math.random() - 0.5) * 18, py, (Math.random() - 0.5) * 16, -45 - Math.random() * 55, 2.2, 22, 'rgba(120, 113, 108, 0.78)');
+        }
+        this.spawnText(px, py - 42, '☢ NUCLEAR DETONATION', '#fef08a');
         break;
       case 'scorch':
         this.scorches.push({ x: px, y: py, radius: 18 + Math.random() * 10, alpha: 0.48 });
@@ -889,6 +908,23 @@ export class GameRenderer {
             ctx.strokeRect(px - 2, py - 2, pw + 4, ph + 4);
           }
           drawBuildingSilhouette(ctx, b, player.age, player.color, px, py, pw, ph, timeSec, gameAssets);
+          // Lightweight Age/Era tier badge (Roman numeral I..VIII) so buildings clearly show upgrade level
+          if (b.built) {
+            const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
+            const ageLabel = ROMAN[player.age] ?? String(player.age + 1);
+            const badgeColor = AGES[player.age]?.accentColor ?? player.color;
+            const bx = px + pw - 16;
+            const by = py + 2;
+            ctx.fillStyle = 'rgba(12, 16, 23, 0.88)';
+            ctx.fillRect(bx, by, 14, 13);
+            ctx.strokeStyle = badgeColor;
+            ctx.lineWidth = 1.2;
+            ctx.strokeRect(bx, by, 14, 13);
+            ctx.fillStyle = '#fef3c7';
+            ctx.font = 'bold 8px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(ageLabel, bx + 7, by + 9.5);
+          }
           if (b.type === 'city' && b.built) {
             // Animated waving nation flag banner above every city
             const fx = px + pw * 0.5;

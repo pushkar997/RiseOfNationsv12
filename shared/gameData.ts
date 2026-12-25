@@ -1262,33 +1262,7 @@ export function generateMap(mapId: MapId): MapData {
     placeNodeActual(cx - 1, cy + 2, 'oil_patch', 2600);
     placeNodeActual(cx, cy, 'forest', 2200);
 
-    // 4 inter-continent stone bridges spanning the ocean channels
-    const northBy = 13;
-    const southBy = MAP_HEIGHT - 14;
-    for (let dx = -8; dx <= 8; dx++) {
-      setActualTile(tiles, cx + dx, northBy, 'bridge');
-      setActualTile(tiles, cx + dx, northBy + 1, 'bridge');
-      setActualTile(tiles, cx + dx, southBy, 'bridge');
-      setActualTile(tiles, cx + dx, southBy + 1, 'bridge');
-    }
-    const westBx = 20;
-    const eastBx = MAP_WIDTH - 21;
-    for (let dy = -6; dy <= 6; dy++) {
-      setActualTile(tiles, westBx, cy + dy, 'bridge');
-      setActualTile(tiles, westBx + 1, cy + dy, 'bridge');
-      setActualTile(tiles, eastBx, cy + dy, 'bridge');
-      setActualTile(tiles, eastBx + 1, cy + dy, 'bridge');
-    }
-
-    // 4 causeway bridges linking the central island to surrounding continents
-    for (let i = 5; i <= 16; i++) {
-      setActualTile(tiles, cx - i, cy, 'bridge');
-      setActualTile(tiles, cx + i, cy, 'bridge');
-    }
-    for (let i = 4; i <= 13; i++) {
-      setActualTile(tiles, cx, cy - i, 'bridge');
-      setActualTile(tiles, cx, cy + i, 'bridge');
-    }
+    // No bridges: open navigable ocean straits require naval strategy, warships & transports!
 
     // Ensure 4 major continent spawns sit cleanly on solid grass with plenty of building space
     const spawns: Vec2[] = [
@@ -1309,7 +1283,7 @@ export function generateMap(mapId: MapId): MapData {
     return {
       id: 'river_crossing',
       name: 'Four Continents',
-      description: '92×64 ocean world with 4 major continents, wide sea straits, capturable central island & stone bridges.',
+      description: '92×64 ocean world with 4 major continents, wide sea straits & central island (no bridges).',
       width: MAP_WIDTH,
       height: MAP_HEIGHT,
       tiles,
@@ -1347,15 +1321,7 @@ export function generateMap(mapId: MapId): MapData {
     }
   }
 
-  // 4 stone causeways connecting continents to the central island
-  for (let i = 6; i <= 20; i++) {
-    setActualTile(tiles, cx - i, cy, 'bridge');
-    setActualTile(tiles, cx + i, cy, 'bridge');
-  }
-  for (let i = 6; i <= 16; i++) {
-    setActualTile(tiles, cx, cy - i, 'bridge');
-    setActualTile(tiles, cx, cy + i, 'bridge');
-  }
+  // No causeway bridges: central island is surrounded by open water for naval control
 
   // Central island high-yield resources
   placeNodeActual(cx - 3, cy - 1, 'mountain', 2800);
@@ -1393,7 +1359,7 @@ export function generateMap(mapId: MapId): MapData {
   return {
     id: 'open_plains',
     name: 'Archipelago Sea',
-    description: '92×64 ocean archipelago with 4 large landmasses, resource islets, central island & 4 stone causeways.',
+    description: '92×64 ocean archipelago with 4 large landmasses, resource islets & central island (no bridges).',
     width: MAP_WIDTH,
     height: MAP_HEIGHT,
     tiles,
@@ -1406,12 +1372,12 @@ export const MAP_LIST: { id: MapId; name: string; description: string }[] = [
   {
     id: 'river_crossing',
     name: 'Four Continents',
-    description: '92×64 sea world with 4 major continents, wide straits, central island & bridges.',
+    description: '92×64 sea world with 4 major continents, wide straits & central island (no bridges).',
   },
   {
     id: 'open_plains',
     name: 'Archipelago Sea',
-    description: '92×64 coastal ocean map with 4 landmasses, resource islets & 4 causeways.',
+    description: '92×64 coastal ocean map with 4 landmasses, resource islets & central island (no bridges).',
   },
 ];
 

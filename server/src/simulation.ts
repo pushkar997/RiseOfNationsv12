@@ -118,7 +118,7 @@ export class GameSimulation {
     this.roomCode = roomCode;
     this.mapData = generateMap(settings.mapId);
     this.pacing = settings.pacing;
-    this.pacingMult = settings.pacing === 'blitz' ? 2.5 : 1.0;
+    this.pacingMult = settings.pacing === 'blitz' ? 1.5 : 0.72;
     this.wonderVictory = settings.wonderVictory;
 
     for (const t of this.mapData.tiles) {

@@ -40,6 +40,10 @@
     "granary": {
       "default": { "src": "buildings/granary_ancient.webp", "scale": 1.18 },
       "ancient-medieval": { "src": "buildings/granary_ancient.webp", "scale": 1.18 }
+    },
+    "dock": {
+      "default": { "src": "buildings/dock_ancient.webp", "scale": 1.2 },
+      "ancient-medieval": { "src": "buildings/dock_ancient.webp", "scale": 1.2 }
     }
   },
   "units": {
@@ -63,6 +67,12 @@
     },
     "caravan": {
       "default": { "src": "units/caravan.webp", "scale": 1.2 }
+    },
+    "warship": {
+      "default": { "src": "units/warship.webp", "scale": 1.35 }
+    },
+    "transport_ship": {
+      "default": { "src": "units/transport_ship.webp", "scale": 1.3 }
     }
   }
 }
