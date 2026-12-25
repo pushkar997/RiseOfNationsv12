@@ -13,6 +13,7 @@ export interface InputCallbacks {
   onSfx: (kind: 'unit_select' | 'move_order' | 'attack_order' | 'build_start') => void;
   onWarAction: () => void;
   getActiveMissileSilo: () => string | null;
+  onHandModeChange?: (active: boolean) => void;
 }
 
 export class InputController {
@@ -25,6 +26,7 @@ export class InputController {
   private pointerDownPos = { x: 0, y: 0 };
   private isDraggingBox = false;
   private isPanning = false;
+  private handMode = true;
   private lastPanPos = { x: 0, y: 0 };
   private lastPinchDist = 0;
   private lastPinchCenter = { x: 0, y: 0 };
@@ -43,6 +45,29 @@ export class InputController {
     this.cb = cb;
     this.bind();
     this.startKeyLoop();
+    this.updateCursor();
+  }
+
+  getHandMode() {
+    return this.handMode;
+  }
+
+  setHandMode(active: boolean) {
+    this.handMode = active;
+    this.updateCursor();
+    this.cb.onHandModeChange?.(active);
+  }
+
+  private updateCursor() {
+    if (this.isPanning) {
+      this.canvas.style.cursor = 'grabbing';
+    } else if (this.renderer.buildMode || this.renderer.targetMode) {
+      this.canvas.style.cursor = 'crosshair';
+    } else if (this.handMode) {
+      this.canvas.style.cursor = 'grab';
+    } else {
+      this.canvas.style.cursor = 'default';
+    }
   }
 
   private bind() {
@@ -98,6 +123,9 @@ export class InputController {
       this.renderer.targetMode = null;
       this.cb.onBuildPlaced();
       this.cb.onTargetFired();
+      this.updateCursor();
+    } else if (e.code === 'KeyH') {
+      this.setHandMode(!this.handMode);
     }
   };
 
@@ -291,6 +319,7 @@ export class InputController {
       this.renderer.camera.y -= (pos.y - this.lastPanPos.y) / this.renderer.camera.zoom;
       this.lastPanPos = pos;
       this.renderer.clampCamera();
+      this.updateCursor();
       return;
     }
 
@@ -299,11 +328,21 @@ export class InputController {
     if ((e.buttons & 2) === 2 && !this.isPanning && moveDist > 10 && this.activePointers.size === 1) {
       this.isPanning = true;
       this.lastPanPos = pos;
+      this.updateCursor();
       return;
     }
-    if (e.pointerType === 'mouse' && (e.buttons & 1) === 1 && moveDist > 8 && !this.isDraggingBox && this.activePointers.size === 1) {
-      this.isDraggingBox = true;
-      this.renderer.boxSelect = { x0: this.pointerDownPos.x, y0: this.pointerDownPos.y, x1: pos.x, y1: pos.y };
+    if (e.pointerType === 'mouse' && (e.buttons & 1) === 1 && !this.isDraggingBox && this.activePointers.size === 1) {
+      if (this.handMode && !e.shiftKey) {
+        if (moveDist > 5) {
+          this.isPanning = true;
+          this.lastPanPos = pos;
+          this.updateCursor();
+          return;
+        }
+      } else if (moveDist > 8) {
+        this.isDraggingBox = true;
+        this.renderer.boxSelect = { x0: this.pointerDownPos.x, y0: this.pointerDownPos.y, x1: pos.x, y1: pos.y };
+      }
     }
 
     if (e.pointerType === 'touch' && !this.isDraggingBox && moveDist > 14) {
@@ -329,6 +368,7 @@ export class InputController {
 
     if (this.isPanning) {
       this.isPanning = false;
+      this.updateCursor();
       return;
     }
 

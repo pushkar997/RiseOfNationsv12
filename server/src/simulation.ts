@@ -515,7 +515,7 @@ export class GameSimulation {
     ];
 
     let iterations = 0;
-    while (open.length > 0 && iterations++ < 420) {
+    while (open.length > 0 && iterations++ < 2200) {
       let bestIdx = 0;
       for (let i = 1; i < open.length; i++) {
         if (open[i].f < open[bestIdx].f) bestIdx = i;
@@ -1130,11 +1130,34 @@ export class GameSimulation {
     return { wealthPerTick, distanceMult };
   }
 
+  private buildVariedCaravanPath(c1: Vec2, c2: Vec2): Vec2[] {
+    const dx = c2.x - c1.x;
+    const dy = c2.y - c1.y;
+    const d = Math.hypot(dx, dy);
+    if (d >= 6) {
+      const px = -dy / d;
+      const py = dx / d;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const offset = (3 + Math.random() * 5.5) * side;
+      const t = 0.32 + Math.random() * 0.36;
+      const mx = clamp(c1.x + dx * t + px * offset, 1.5, MAP_WIDTH - 1.5);
+      const my = clamp(c1.y + dy * t + py * offset, 1.5, MAP_HEIGHT - 1.5);
+      if (this.isWalkable(Math.floor(mx), Math.floor(my), false)) {
+        const leg1 = this.findPath(c1.x, c1.y, mx, my, false);
+        const leg2 = this.findPath(mx, my, c2.x, c2.y, false);
+        if (leg1.length > 0 && leg2.length > 0) {
+          return [...leg1, ...leg2];
+        }
+      }
+    }
+    return this.findPath(c1.x, c1.y, c2.x, c2.y, false);
+  }
+
   private assignCaravanRoute(u: UnitState, fromCity: BuildingState, toCity: BuildingState) {
     const p = this.players.get(u.ownerId)!;
     const c1 = buildingCenter(fromCity);
     const c2 = buildingCenter(toCity);
-    const path = this.findPath(c1.x, c1.y, c2.x, c2.y, false);
+    const path = this.buildVariedCaravanPath(c1, c2);
     const { wealthPerTick, distanceMult } = this.computeCaravanWealth(p, fromCity, toCity);
     u.caravan = {
       fromCityId: fromCity.id,
@@ -1422,7 +1445,22 @@ export class GameSimulation {
 
   private updateCaravan(u: UnitState, owner: PlayerState, dt: number) {
     if (!u.caravan) {
-      this.assignBestCaravanRoute(u);
+      if (this.assignBestCaravanRoute(u)) return;
+      // Wander locally between owned economic buildings if fewer than 2 cities exist
+      if (u.state === 'idle' || !u.path || u.path.length === 0) {
+        const econBldgs = Array.from(this.buildings.values()).filter(
+          (b) => b.ownerId === owner.id && b.built && (b.type === 'city' || BUILDINGS[b.type].economic),
+        );
+        if (econBldgs.length > 0) {
+          const targetB = econBldgs[Math.floor(Math.random() * econBldgs.length)];
+          const dest = buildingCenter(targetB);
+          u.path = this.buildVariedCaravanPath({ x: u.x, y: u.y }, dest);
+          u.targetPos = dest;
+          u.state = 'trade';
+        }
+      } else if (u.targetPos) {
+        this.moveAlongPath(u, u.targetPos, UNITS.caravan.speed * 0.85, dt);
+      }
       return;
     }
     const c1 = this.buildings.get(u.caravan.fromCityId);
@@ -1460,16 +1498,22 @@ export class GameSimulation {
       if (u.caravan.goingToTarget) {
         u.caravan.pathIndex++;
         if (u.caravan.pathIndex >= path.length) {
-          u.caravan.pathIndex = path.length - 1;
-          u.caravan.goingToTarget = false;
           this.grantCaravanIncome(u, owner, c2);
+          // Re-roll a fresh curved return path instead of repeating the exact same line
+          const returnPath = this.buildVariedCaravanPath(buildingCenter(c2), buildingCenter(c1));
+          u.caravan.path = returnPath;
+          u.caravan.pathIndex = 0;
+          u.caravan.goingToTarget = false;
         }
       } else {
-        u.caravan.pathIndex--;
-        if (u.caravan.pathIndex < 0) {
+        u.caravan.pathIndex++;
+        if (u.caravan.pathIndex >= path.length) {
+          this.grantCaravanIncome(u, owner, c1);
+          // Re-roll a fresh curved outbound path
+          const nextPath = this.buildVariedCaravanPath(buildingCenter(c1), buildingCenter(c2));
+          u.caravan.path = nextPath;
           u.caravan.pathIndex = 0;
           u.caravan.goingToTarget = true;
-          this.grantCaravanIncome(u, owner, c1);
         }
       }
     } else {
@@ -1683,6 +1727,26 @@ export class GameSimulation {
           u.facing = Math.atan2(bc.y - u.y, bc.x - u.x);
           this.performUnitAttack(u, owner, undefined, enemyBldg);
           u.attackCooldown = def.attackRate;
+        }
+      }
+    }
+
+    // Autonomous random exploration for idle Scouts
+    if (u.type === 'scout' && u.state === 'idle') {
+      if (Math.random() < 0.08) {
+        for (let attempt = 0; attempt < 16; attempt++) {
+          const rx = Math.floor(Math.random() * MAP_WIDTH);
+          const ry = Math.floor(Math.random() * MAP_HEIGHT);
+          if (!this.isWalkable(rx, ry, false)) continue;
+          const d = dist(u.x, u.y, rx + 0.5, ry + 0.5);
+          if (d < 8) continue;
+          const path = this.findPath(u.x, u.y, rx + 0.5, ry + 0.5, false);
+          if (path.length > 0) {
+            u.state = 'move';
+            u.targetPos = { x: rx + 0.5, y: ry + 0.5 };
+            u.path = path;
+            break;
+          }
         }
       }
     }

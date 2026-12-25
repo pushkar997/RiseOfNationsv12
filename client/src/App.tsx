@@ -46,6 +46,7 @@ export function App() {
   const [techOpen, setTechOpen] = useState(false);
   const [diplomacyOpen, setDiplomacyOpen] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
+  const [handMode, setHandMode] = useState(true);
   const [muted, setMuted] = useState(() => audioEngine.getSettings().muted);
   const [showFps, setShowFps] = useState(true);
   const [fps, setFps] = useState(60);
@@ -200,6 +201,7 @@ export function App() {
       onSfx: (k) => audioEngine.play(k),
       onWarAction: () => audioEngine.setMood('WAR_ATTACK', 20),
       getActiveMissileSilo: () => activeSiloRef.current,
+      onHandModeChange: (active) => setHandMode(active),
     });
     inputRef.current = input;
 
@@ -366,6 +368,16 @@ export function App() {
       {/* Touch friendly camera controls */}
       <div className="pointer-events-auto fixed right-2.5 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-1.5">
         <button
+          aria-label={handMode ? 'Hand pan mode (ON)' : 'Box select mode (ON)'}
+          title={handMode ? 'Hand pan mode ON — drag map 360° (H to toggle, Shift+drag to box-select)' : 'Box select mode ON — click to switch to Hand pan (H)'}
+          onClick={() => inputRef.current?.setHandMode(!handMode)}
+          className={`hud-panel hud-btn h-11 w-11 rounded-xl text-lg font-bold transition ${
+            handMode ? 'text-amber-300 ring-1 ring-amber-400/70' : 'text-stone-200'
+          }`}
+        >
+          {handMode ? '✋' : '⬚'}
+        </button>
+        <button
           aria-label="Zoom in"
           title="Zoom in"
           onClick={() => rendererRef.current?.zoomBy(1.25)}
@@ -390,8 +402,8 @@ export function App() {
           −
         </button>
       </div>
-      <div className="pointer-events-none fixed right-2.5 top-[calc(50%+82px)] z-20 max-w-[146px] rounded-lg border border-stone-600/70 bg-stone-950/75 px-2 py-1 text-center text-[9px] leading-tight text-stone-300 shadow-lg">
-        Swipe / Right-drag / WASD to pan · Pinch or +/- to zoom
+      <div className="pointer-events-none fixed right-2.5 top-[calc(50%+108px)] z-20 max-w-[152px] rounded-lg border border-stone-600/70 bg-stone-950/75 px-2 py-1 text-center text-[9px] leading-tight text-stone-300 shadow-lg">
+        {handMode ? 'Drag map 360° · Shift+drag box · H' : 'Drag box · Right-drag pan · H'}
       </div>
 
       {/* Placement / Targeting Banner */}

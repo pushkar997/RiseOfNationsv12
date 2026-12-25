@@ -14,8 +14,8 @@ import type {
   Vec2,
 } from './types.js';
 
-export const MAP_WIDTH = 64;
-export const MAP_HEIGHT = 44;
+export const MAP_WIDTH = 92;
+export const MAP_HEIGHT = 64;
 export const TILE_PX = 48; // World logical tile size at zoom=1.0
 
 const MAP_LAYOUT_WIDTH = 36;
@@ -1159,103 +1159,157 @@ export function generateMap(mapId: MapId): MapData {
   const tiles: TerrainType[] = new Array(MAP_WIDTH * MAP_HEIGHT).fill('grass');
   const nodes: MapTileNode[] = [];
 
-  const placeNode = (x: number, y: number, type: 'forest' | 'mountain' | 'oil_patch', richness = 1000) => {
-    const point = mapLayoutPoint(x, y);
-    if (point.x < 0 || point.x >= MAP_WIDTH || point.y < 0 || point.y >= MAP_HEIGHT) return;
-    if (tiles[idx(point.x, point.y)] === 'water' || tiles[idx(point.x, point.y)] === 'bridge') return;
-    tiles[idx(point.x, point.y)] = type;
-    nodes.push({ x: point.x, y: point.y, type, richness });
+  const placeNodeActual = (tx: number, ty: number, type: 'forest' | 'mountain' | 'oil_patch', richness = 1200) => {
+    if (tx < 0 || tx >= MAP_WIDTH || ty < 0 || ty >= MAP_HEIGHT) return;
+    if (tiles[idx(tx, ty)] === 'water' || tiles[idx(tx, ty)] === 'bridge') return;
+    tiles[idx(tx, ty)] = type;
+    nodes.push({ x: tx, y: ty, type, richness });
+  };
+
+  const cx = Math.floor(MAP_WIDTH * 0.5);
+  const cy = Math.floor(MAP_HEIGHT * 0.5);
+
+  const carveOceanBorder = (baseDepth: number, freq: number) => {
+    for (let x = 0; x < MAP_WIDTH; x++) {
+      const top = baseDepth + Math.round(Math.sin(x * freq) * 1.4 + Math.cos(x * freq * 0.45) * 1.3);
+      const bot = baseDepth + Math.round(Math.cos(x * freq) * 1.4 + Math.sin(x * freq * 0.45) * 1.3);
+      for (let y = 0; y < top; y++) setActualTile(tiles, x, y, 'water');
+      for (let y = MAP_HEIGHT - bot; y < MAP_HEIGHT; y++) setActualTile(tiles, x, y, 'water');
+    }
+    for (let y = 0; y < MAP_HEIGHT; y++) {
+      const left = baseDepth + Math.round(Math.max(0, Math.sin(y * freq)) * 2.2);
+      const right = baseDepth + Math.round(Math.max(0, Math.cos(y * freq)) * 2.2);
+      for (let x = 0; x < left; x++) setActualTile(tiles, x, y, 'water');
+      for (let x = MAP_WIDTH - right; x < MAP_WIDTH; x++) setActualTile(tiles, x, y, 'water');
+    }
+  };
+
+  const addFourContinentResources = (spawns: Vec2[]) => {
+    for (let i = 0; i < spawns.length; i++) {
+      const sx = spawns[i].x;
+      const sy = spawns[i].y;
+      const dirX = sx < cx ? 1 : -1;
+      const dirY = sy < cy ? 1 : -1;
+
+      const fOffsets = [
+        [dirX * 7, dirY * 1], [dirX * 8, dirY * 1], [dirX * 7, dirY * 2],
+        [dirX * 1, dirY * 7], [dirX * 2, dirY * 7], [dirX * 2, dirY * 8],
+        [-dirX * 6, -dirY * 4], [-dirX * 5, -dirY * 5], [dirX * 11, dirY * 5], [dirX * 12, dirY * 5],
+      ];
+      for (const [ox, oy] of fOffsets) {
+        placeNodeActual(sx + ox, sy + oy, 'forest', 1400);
+      }
+
+      const mOffsets = [
+        [-dirX * 5, dirY * 5], [dirX * 5, -dirY * 5], [dirX * 10, -dirY * 2],
+        [dirX * 13, dirY * 9],
+      ];
+      for (const [ox, oy] of mOffsets) {
+        placeNodeActual(sx + ox, sy + oy, 'mountain', 1600);
+      }
+
+      const oOffsets = [
+        [dirX * 9, dirY * 7], [-dirX * 3, -dirY * 6],
+      ];
+      for (const [ox, oy] of oOffsets) {
+        placeNodeActual(sx + ox, sy + oy, 'oil_patch', 1800);
+      }
+    }
   };
 
   if (mapId === 'river_crossing') {
-    const cx = Math.floor(MAP_WIDTH * 0.5);
-    const cy = Math.floor(MAP_HEIGHT * 0.5);
+    // 92x64 Four Continents Strait: 4 huge landmasses separated by wide navigable ocean channels + central island
+    carveOceanBorder(2, 0.14);
 
-    // Coastal sea edges along top and bottom curving into wide bays
-    for (let x = 0; x < MAP_WIDTH; x++) {
-      const bayTop = 1 + Math.round(Math.max(0, Math.cos((x - cx) * 0.14)) * 4.5 + Math.sin(x * 0.25) * 1.1);
-      const bayBot = 1 + Math.round(Math.max(0, Math.cos((x - cx) * 0.14)) * 4.5 + Math.cos(x * 0.22) * 1.1);
-      for (let y = 0; y < bayTop; y++) setActualTile(tiles, x, y, 'water');
-      for (let y = MAP_HEIGHT - bayBot; y < MAP_HEIGHT; y++) setActualTile(tiles, x, y, 'water');
-    }
-
-    // Wide winding central river expanding into a broad inland sea/lake basin
-    const northBridgeY = mapLayoutPoint(17, 6).y;
-    const southBridgeY = mapLayoutPoint(17, 16).y;
+    // Wide north-south central sea strait
     for (let y = 0; y < MAP_HEIGHT; y++) {
-      const layoutY = y * (MAP_LAYOUT_HEIGHT - 1) / (MAP_HEIGHT - 1);
-      const wave = Math.round(Math.sin(layoutY * 0.34) * 2.1);
-      const rx = mapLayoutPoint(17 + wave, layoutY).x;
-      const basinExtra = Math.abs(y - cy) < 6 ? 3 : 0;
-      for (let dx = -1 - basinExtra; dx <= 2 + basinExtra; dx++) {
-        setActualTile(tiles, rx + dx, y, 'water');
+      const waveX = Math.round(Math.sin(y * 0.14) * 1.8);
+      const halfW = Math.abs(y - cy) < 10 ? 7 : 5;
+      for (let dx = -halfW; dx <= halfW; dx++) {
+        setActualTile(tiles, cx + waveX + dx, y, 'water');
       }
-      if (y === northBridgeY || y === northBridgeY + 1 || y === southBridgeY || y === southBridgeY + 1) {
-        for (let dx = -1 - basinExtra; dx <= 2 + basinExtra; dx++) {
-          setActualTile(tiles, rx + dx, y, 'bridge');
+    }
+
+    // Wide east-west central sea strait
+    for (let x = 0; x < MAP_WIDTH; x++) {
+      const waveY = Math.round(Math.cos(x * 0.11) * 1.4);
+      const halfH = Math.abs(x - cx) < 13 ? 6 : 4;
+      for (let dy = -halfH; dy <= halfH; dy++) {
+        setActualTile(tiles, x, cy + waveY + dy, 'water');
+      }
+    }
+
+    // Central inland sea basin (wider circle for naval battles)
+    for (let y = 0; y < MAP_HEIGHT; y++) {
+      for (let x = 0; x < MAP_WIDTH; x++) {
+        if (Math.hypot((x - cx) / 1.25, y - cy) <= 13.5) {
+          setActualTile(tiles, x, y, 'water');
         }
       }
     }
 
-    // Central strategic island inside the inland sea basin
-    for (let dy = -2; dy <= 2; dy++) {
-      for (let dx = -2; dx <= 2; dx++) {
-        if (Math.hypot(dx, dy) <= 2.3) setActualTile(tiles, cx + dx, cy + dy, 'plateau');
-      }
-    }
-    setActualTile(tiles, cx, cy, 'mountain');
-    nodes.push({ x: cx, y: cy, type: 'mountain', richness: 2600 });
-    setActualTile(tiles, cx - 1, cy + 1, 'oil_patch');
-    nodes.push({ x: cx - 1, y: cy + 1, type: 'oil_patch', richness: 2400 });
-    setActualTile(tiles, cx + 1, cy - 1, 'forest');
-    nodes.push({ x: cx + 1, y: cy - 1, type: 'forest', richness: 2000 });
-
-    // North & south bay islets
-    for (const iy of [3, MAP_HEIGHT - 4]) {
-      for (let dx = -1; dx <= 1; dx++) {
-        setActualTile(tiles, cx + dx, iy, 'grass');
-      }
-      setActualTile(tiles, cx, iy, 'forest');
-      nodes.push({ x: cx, y: iy, type: 'forest', richness: 1500 });
-    }
-
-    // Symmetric spawns on solid inland plains
-    const spawns: Vec2[] = [mapLayoutPoint(4, 5), mapLayoutPoint(30, 18), mapLayoutPoint(4, 18), mapLayoutPoint(30, 5)];
-
-    // Symmetric resource clusters near each quadrant
-    const leftTopForest: Vec2[] = [
-      { x: 1, y: 2 }, { x: 2, y: 2 }, { x: 2, y: 3 }, { x: 8, y: 3 }, { x: 9, y: 3 }, { x: 9, y: 4 },
-      { x: 11, y: 8 }, { x: 12, y: 8 }, { x: 11, y: 9 },
-    ];
-    const leftTopMtn: Vec2[] = [
-      { x: 1, y: 8 }, { x: 2, y: 9 }, { x: 12, y: 4 },
-    ];
-    const leftTopOil: Vec2[] = [
-      { x: 8, y: 9 }, { x: 12, y: 10 },
-    ];
-
-    const addMirrored = (pts: Vec2[], type: 'forest' | 'mountain' | 'oil_patch', richness = 1200) => {
-      for (const p of pts) {
-        const mirrors: Vec2[] = [
-          { x: p.x, y: p.y },
-          { x: MAP_LAYOUT_WIDTH - 1 - p.x, y: p.y },
-          { x: p.x, y: MAP_LAYOUT_HEIGHT - 1 - p.y },
-          { x: MAP_LAYOUT_WIDTH - 1 - p.x, y: MAP_LAYOUT_HEIGHT - 1 - p.y },
-        ];
-        for (const m of mirrors) {
-          placeNode(m.x, m.y, type, richness);
+    // Central capturable strategic island inside the sea basin
+    for (let dy = -5; dy <= 5; dy++) {
+      for (let dx = -7; dx <= 7; dx++) {
+        if (Math.hypot(dx / 1.35, dy) <= 4.8) {
+          setActualTile(tiles, cx + dx, cy + dy, 'plateau');
         }
       }
-    };
+    }
+    placeNodeActual(cx - 2, cy - 1, 'mountain', 2800);
+    placeNodeActual(cx + 2, cy + 1, 'mountain', 2800);
+    placeNodeActual(cx + 1, cy - 2, 'oil_patch', 2600);
+    placeNodeActual(cx - 1, cy + 2, 'oil_patch', 2600);
+    placeNodeActual(cx, cy, 'forest', 2200);
 
-    addMirrored(leftTopForest, 'forest', 1200);
-    addMirrored(leftTopMtn, 'mountain', 1400);
-    addMirrored(leftTopOil, 'oil_patch', 1600);
+    // 4 inter-continent stone bridges spanning the ocean channels
+    const northBy = 13;
+    const southBy = MAP_HEIGHT - 14;
+    for (let dx = -8; dx <= 8; dx++) {
+      setActualTile(tiles, cx + dx, northBy, 'bridge');
+      setActualTile(tiles, cx + dx, northBy + 1, 'bridge');
+      setActualTile(tiles, cx + dx, southBy, 'bridge');
+      setActualTile(tiles, cx + dx, southBy + 1, 'bridge');
+    }
+    const westBx = 20;
+    const eastBx = MAP_WIDTH - 21;
+    for (let dy = -6; dy <= 6; dy++) {
+      setActualTile(tiles, westBx, cy + dy, 'bridge');
+      setActualTile(tiles, westBx + 1, cy + dy, 'bridge');
+      setActualTile(tiles, eastBx, cy + dy, 'bridge');
+      setActualTile(tiles, eastBx + 1, cy + dy, 'bridge');
+    }
+
+    // 4 causeway bridges linking the central island to surrounding continents
+    for (let i = 5; i <= 16; i++) {
+      setActualTile(tiles, cx - i, cy, 'bridge');
+      setActualTile(tiles, cx + i, cy, 'bridge');
+    }
+    for (let i = 4; i <= 13; i++) {
+      setActualTile(tiles, cx, cy - i, 'bridge');
+      setActualTile(tiles, cx, cy + i, 'bridge');
+    }
+
+    // Ensure 4 major continent spawns sit cleanly on solid grass with plenty of building space
+    const spawns: Vec2[] = [
+      { x: 14, y: 12 },
+      { x: MAP_WIDTH - 16, y: MAP_HEIGHT - 14 },
+      { x: 14, y: MAP_HEIGHT - 14 },
+      { x: MAP_WIDTH - 16, y: 12 },
+    ];
+    for (const s of spawns) {
+      for (let dy = -3; dy <= 4; dy++) {
+        for (let dx = -3; dx <= 4; dx++) {
+          setActualTile(tiles, s.x + dx, s.y + dy, 'grass');
+        }
+      }
+    }
+    addFourContinentResources(spawns);
 
     return {
       id: 'river_crossing',
-      name: 'River Crossing',
-      description: '64×44 map with wide inland sea, coastal bays, central island & 2 stone bridge chokepoints.',
+      name: 'Four Continents',
+      description: '92×64 ocean world with 4 major continents, wide sea straits, capturable central island & stone bridges.',
       width: MAP_WIDTH,
       height: MAP_HEIGHT,
       tiles,
@@ -1264,94 +1318,82 @@ export function generateMap(mapId: MapId): MapData {
     };
   }
 
-  // open_plains -> Coastal Inland Sea (64x44 with ocean borders, ring sea, causeways & rich central island)
-  const cx = Math.floor(MAP_WIDTH * 0.5);
-  const cy = Math.floor(MAP_HEIGHT * 0.5);
-  const spawns: Vec2[] = [mapLayoutPoint(4, 5), mapLayoutPoint(30, 18), mapLayoutPoint(30, 5), mapLayoutPoint(4, 18)];
+  // open_plains -> Archipelago Sea (92x64 with wide outer oceans, 4 large landmasses, central ring sea & resource islands)
+  carveOceanBorder(3, 0.12);
 
-  // Ocean margins framing north, south, east & west coastlines
-  for (let x = 0; x < MAP_WIDTH; x++) {
-    const northShore = 2 + Math.round(Math.sin(x * 0.19) * 1.2 + Math.cos(x * 0.08) * 1.4);
-    const southShore = 2 + Math.round(Math.cos(x * 0.17) * 1.2 + Math.sin(x * 0.09) * 1.4);
-    for (let y = 0; y < northShore; y++) setActualTile(tiles, x, y, 'water');
-    for (let y = MAP_HEIGHT - southShore; y < MAP_HEIGHT; y++) setActualTile(tiles, x, y, 'water');
-  }
+  // Broad curved cross sea separating 4 large continents
   for (let y = 0; y < MAP_HEIGHT; y++) {
-    const westShore = 1 + Math.round(Math.max(0, Math.sin(y * 0.22)) * 2);
-    const eastShore = 1 + Math.round(Math.max(0, Math.cos(y * 0.22)) * 2);
-    for (let x = 0; x < westShore; x++) setActualTile(tiles, x, y, 'water');
-    for (let x = MAP_WIDTH - eastShore; x < MAP_WIDTH; x++) setActualTile(tiles, x, y, 'water');
+    const curve = Math.round(Math.sin(y * 0.12) * 3.0);
+    for (let dx = -6; dx <= 6; dx++) {
+      setActualTile(tiles, cx + curve + dx, y, 'water');
+    }
+  }
+  for (let x = 0; x < MAP_WIDTH; x++) {
+    const curve = Math.round(Math.cos(x * 0.09) * 2.5);
+    for (let dy = -5; dy <= 5; dy++) {
+      setActualTile(tiles, x, cy + curve + dy, 'water');
+    }
   }
 
-  // Central ring sea surrounding a rich resource island with 4 stone causeway bridges
+  // Wide central sea ring surrounding a rich central island
   for (let y = 0; y < MAP_HEIGHT; y++) {
     for (let x = 0; x < MAP_WIDTH; x++) {
-      const dx = (x - cx) / 1.35;
-      const dy = y - cy;
-      const d = Math.hypot(dx, dy);
-      if (d >= 5.2 && d <= 9.2) {
+      const d = Math.hypot((x - cx) / 1.32, y - cy);
+      if (d >= 6.8 && d <= 14.2) {
         setActualTile(tiles, x, y, 'water');
-      } else if (d < 5.2) {
+      } else if (d < 6.8) {
         setActualTile(tiles, x, y, 'plateau');
       }
     }
   }
-  // 4 cardinal stone bridges connecting mainland to central island
-  for (let i = 5; i <= 13; i++) {
+
+  // 4 stone causeways connecting continents to the central island
+  for (let i = 6; i <= 20; i++) {
     setActualTile(tiles, cx - i, cy, 'bridge');
     setActualTile(tiles, cx + i, cy, 'bridge');
   }
-  for (let i = 4; i <= 10; i++) {
+  for (let i = 6; i <= 16; i++) {
     setActualTile(tiles, cx, cy - i, 'bridge');
     setActualTile(tiles, cx, cy + i, 'bridge');
   }
 
-  // Central island high-yield nodes
-  setActualTile(tiles, cx - 2, cy - 1, 'mountain');
-  nodes.push({ x: cx - 2, y: cy - 1, type: 'mountain', richness: 2500 });
-  setActualTile(tiles, cx + 2, cy + 1, 'mountain');
-  nodes.push({ x: cx + 2, y: cy + 1, type: 'mountain', richness: 2500 });
-  setActualTile(tiles, cx - 1, cy + 2, 'oil_patch');
-  nodes.push({ x: cx - 1, y: cy + 2, type: 'oil_patch', richness: 2500 });
-  setActualTile(tiles, cx + 1, cy - 2, 'oil_patch');
-  nodes.push({ x: cx + 1, y: cy - 2, type: 'oil_patch', richness: 2500 });
-  setActualTile(tiles, cx, cy, 'forest');
-  nodes.push({ x: cx, y: cy, type: 'forest', richness: 1800 });
+  // Central island high-yield resources
+  placeNodeActual(cx - 3, cy - 1, 'mountain', 2800);
+  placeNodeActual(cx + 3, cy + 1, 'mountain', 2800);
+  placeNodeActual(cx - 1, cy + 3, 'oil_patch', 2600);
+  placeNodeActual(cx + 1, cy - 3, 'oil_patch', 2600);
+  placeNodeActual(cx, cy, 'forest', 2200);
 
-  // Corner symmetric clusters
-  const qForest: Vec2[] = [
-    { x: 3, y: 3 }, { x: 4, y: 2 }, { x: 9, y: 3 }, { x: 10, y: 3 },
-    { x: 10, y: 4 }, { x: 3, y: 9 }, { x: 4, y: 9 },
-  ];
-  const qMtn: Vec2[] = [
-    { x: 3, y: 7 }, { x: 7, y: 7 }, { x: 11, y: 5 },
-  ];
-  const qOil: Vec2[] = [
-    { x: 8, y: 8 }, { x: 12, y: 3 },
-  ];
-
-  const addMirrored = (pts: Vec2[], type: 'forest' | 'mountain' | 'oil_patch', richness = 1200) => {
-    for (const p of pts) {
-      const mirrors: Vec2[] = [
-        { x: p.x, y: p.y },
-        { x: MAP_LAYOUT_WIDTH - 1 - p.x, y: p.y },
-        { x: p.x, y: MAP_LAYOUT_HEIGHT - 1 - p.y },
-        { x: MAP_LAYOUT_WIDTH - 1 - p.x, y: MAP_LAYOUT_HEIGHT - 1 - p.y },
-      ];
-      for (const m of mirrors) {
-        placeNode(m.x, m.y, type, richness);
+  // Small outer resource islets in the 4 outer sea bays
+  for (const [ix, iy] of [[cx, 7], [cx, MAP_HEIGHT - 8], [10, cy], [MAP_WIDTH - 11, cy]]) {
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        if (Math.hypot(dx, dy) <= 2.2) setActualTile(tiles, ix + dx, iy + dy, 'grass');
       }
     }
-  };
+    placeNodeActual(ix, iy, 'oil_patch', 2000);
+  }
 
-  addMirrored(qForest, 'forest', 1200);
-  addMirrored(qMtn, 'mountain', 1400);
-  addMirrored(qOil, 'oil_patch', 1600);
+  // 4 large continent capitals
+  const spawns: Vec2[] = [
+    { x: 15, y: 13 },
+    { x: MAP_WIDTH - 17, y: MAP_HEIGHT - 15 },
+    { x: MAP_WIDTH - 17, y: 13 },
+    { x: 15, y: MAP_HEIGHT - 15 },
+  ];
+  for (const s of spawns) {
+    for (let dy = -3; dy <= 4; dy++) {
+      for (let dx = -3; dx <= 4; dx++) {
+        setActualTile(tiles, s.x + dx, s.y + dy, 'grass');
+      }
+    }
+  }
+  addFourContinentResources(spawns);
 
   return {
     id: 'open_plains',
-    name: 'Open Plains',
-    description: '64×44 coastal sea map with ocean shores, central ring sea, island & 4 stone causeways.',
+    name: 'Archipelago Sea',
+    description: '92×64 ocean archipelago with 4 large landmasses, resource islets, central island & 4 stone causeways.',
     width: MAP_WIDTH,
     height: MAP_HEIGHT,
     tiles,
@@ -1363,13 +1405,13 @@ export function generateMap(mapId: MapId): MapData {
 export const MAP_LIST: { id: MapId; name: string; description: string }[] = [
   {
     id: 'river_crossing',
-    name: 'River Crossing',
-    description: 'Winding blue river with 2 bridge chokepoints & central ore.',
+    name: 'Four Continents',
+    description: '92×64 sea world with 4 major continents, wide straits, central island & bridges.',
   },
   {
     id: 'open_plains',
-    name: 'Open Plains',
-    description: 'Rolling grassland with 4 corner spawns & high-yield center.',
+    name: 'Archipelago Sea',
+    description: '92×64 coastal ocean map with 4 landmasses, resource islets & 4 causeways.',
   },
 ];
 
