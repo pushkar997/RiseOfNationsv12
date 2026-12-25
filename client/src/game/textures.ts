@@ -265,22 +265,51 @@ export function drawBuildingSilhouette(
   const darkTrim = '#2d2620';
 
   if (!b.built) {
-    // Rising scaffolding visual (0 -> 100%)
+    // Ground foundation plot + rising clipped sprite preview + animated scaffolding
+    const pct = Math.max(0.08, Math.min(1, b.buildProgress));
     ctx.save();
-    ctx.globalAlpha = 0.5 + b.buildProgress * 0.45;
-    ctx.fillStyle = '#7c6548';
-    const sh = ph * 0.72 * Math.max(0.2, b.buildProgress);
-    ctx.fillRect(px + 6, py + ph - 6 - sh, pw - 12, sh);
+    // Foundation pad
+    ctx.fillStyle = 'rgba(78, 60, 40, 0.72)';
+    ctx.fillRect(px + 3, py + 6, pw - 6, ph - 9);
+    ctx.strokeStyle = '#a88a64';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(px + 3, py + 6, pw - 6, ph - 9);
+
+    // Rising clipped preview of actual building sprite when available
+    const previewSprite = assets?.getBuilding(b.type, age);
+    if (previewSprite) {
+      const riseH = ph * 1.65 * pct;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(px - pw * 0.2, py + ph - riseH, pw * 1.4, riseH);
+      ctx.clip();
+      ctx.globalAlpha = 0.55 + pct * 0.4;
+      drawBottomCenteredSprite(ctx, previewSprite, cx, py + ph, pw * 1.2, ph * 1.9);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#7c6548';
+      const sh = ph * 0.72 * Math.max(0.2, pct);
+      ctx.fillRect(px + 6, py + ph - 6 - sh, pw - 12, sh);
+    }
+
+    // Timber scaffolding overlay & cross braces
+    const sh = Math.max(14, ph * 0.85 * (1 - pct * 0.35));
+    const sy = py + ph - 6 - sh;
     ctx.strokeStyle = '#d4b483';
     ctx.lineWidth = 2;
-    ctx.strokeRect(px + 6, py + ph - 6 - sh, pw - 12, sh);
-    // Cross braces
+    ctx.strokeRect(px + 5, sy, pw - 10, sh);
     ctx.beginPath();
-    ctx.moveTo(px + 6, py + ph - 6);
-    ctx.lineTo(px + pw - 6, py + ph - 6 - sh);
-    ctx.moveTo(px + pw - 6, py + ph - 6);
-    ctx.lineTo(px + 6, py + ph - 6 - sh);
+    ctx.moveTo(px + 5, py + ph - 6);
+    ctx.lineTo(px + pw - 5, sy);
+    ctx.moveTo(px + pw - 5, py + ph - 6);
+    ctx.lineTo(px + 5, sy);
     ctx.stroke();
+
+    // Subtle pulsing amber construction border
+    const pulse = 0.35 + Math.sin(timeSec * 6) * 0.2;
+    ctx.strokeStyle = `rgba(251, 191, 36, ${pulse})`;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(px + 2, py + 2, pw - 4, ph - 4);
     ctx.restore();
     return;
   }
@@ -707,15 +736,53 @@ export function drawUnitSprite(
 
   const sprite = assets?.getUnit(u.type, age);
   if (sprite) {
+    // Stable per-unit animation phase (avoids jitter as unit x-coordinate changes)
+    let phaseHash = 0;
+    for (let i = 0; i < u.id.length; i++) phaseHash = ((phaseHash << 5) - phaseHash + u.id.charCodeAt(i)) | 0;
+    const phase = (Math.abs(phaseHash) % 100) * 0.13;
+
     const speedMag = Math.hypot(u.vx, u.vy);
-    const walkBob = speedMag > 0.15 ? Math.abs(Math.sin(timeSec * 11 + sx * 0.08)) * 3.8 : 0;
-    const strideTilt = speedMag > 0.15 ? Math.sin(timeSec * 11 + sx * 0.08) * 0.095 : 0;
+    const isMoving = speedMag > 0.12 || u.state === 'move' || u.state === 'trade' || u.state === 'return' || u.state === 'strike';
+    const isBuilding = u.state === 'build';
+    const isGathering = u.state === 'gather';
+    const isAttacking = u.state === 'attack' || u.recoil > 0.05;
+
+    let animBob = 0;
+    let animTilt = 0;
+    let scaleX = 1;
+    let scaleY = 1;
+
+    if (isBuilding) {
+      const swing = Math.sin(timeSec * 12 + phase);
+      animBob = Math.max(0, swing) * 3.5;
+      animTilt = swing * 0.18;
+      scaleY = 1 - Math.max(0, -swing) * 0.06;
+    } else if (isGathering) {
+      const swing = Math.sin(timeSec * 9.5 + phase);
+      animBob = Math.abs(swing) * 2.6;
+      animTilt = swing * 0.16;
+    } else if (isAttacking) {
+      animTilt = Math.sin(timeSec * 14 + phase) * 0.12 + (u.recoil * 0.22);
+      animBob = u.recoil * 2.5;
+    } else if (isMoving) {
+      const stride = Math.sin(timeSec * 11 + phase);
+      animBob = Math.abs(stride) * 4.2;
+      animTilt = stride * 0.095;
+      scaleX = 1 + (Math.abs(stride) - 0.5) * 0.04;
+      scaleY = 1 - (Math.abs(stride) - 0.5) * 0.04;
+    } else {
+      const breath = Math.sin(timeSec * 2.6 + phase);
+      scaleY = 1 + breath * 0.022;
+      scaleX = 1 - breath * 0.015;
+    }
+
     const img = sprite.image;
     const targetH = (u.type === 'caravan' ? 46 : u.type === 'cavalry' ? 44 : 38) * sprite.scale;
     const aspect = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1;
     const width = targetH * aspect;
     const height = targetH;
     const flipX = Math.cos(u.facing) < -0.15 ? -1 : 1;
+
     // Crisp nation color ring beneath unit sprite so ownership is unmistakable
     ctx.save();
     ctx.fillStyle = color;
@@ -728,19 +795,50 @@ export function drawUnitSprite(
     ctx.lineWidth = 1.8;
     ctx.stroke();
     ctx.restore();
+
     ctx.save();
-    ctx.translate(0, 5 - walkBob);
-    ctx.rotate(strideTilt);
-    ctx.scale(flipX, 1);
+    ctx.translate(0, 5 - animBob);
+    ctx.rotate(animTilt * flipX);
+    ctx.scale(flipX * scaleX, scaleY);
     ctx.drawImage(img, -width * 0.5, -height, width, height);
     ctx.restore();
+
+    // Small floating action badge when building or gathering
+    if (isBuilding || isGathering) {
+      const badgeColor =
+        isBuilding ? '#fbbf24'
+          : u.gatherResource === 'timber' ? '#4ade80'
+            : u.gatherResource === 'metal' ? '#cbd5e1'
+              : u.gatherResource === 'food' ? '#fde047'
+                : '#38bdf8';
+      const by = -height - 6 - Math.abs(Math.sin(timeSec * 8 + phase)) * 3;
+      ctx.save();
+      ctx.fillStyle = 'rgba(15, 13, 10, 0.88)';
+      ctx.beginPath();
+      ctx.arc(0, by, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = badgeColor;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.fillStyle = badgeColor;
+      ctx.font = 'bold 8px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        isBuilding ? '⚒' : u.gatherResource === 'timber' ? '🌲' : u.gatherResource === 'metal' ? '⛏' : u.gatherResource === 'food' ? '🌾' : '●',
+        0,
+        by + 0.5,
+      );
+      ctx.restore();
+    }
+
     drawUnitRings(ctx, u, r, selected, timeSec);
     ctx.restore();
     if (selected || u.hp < u.maxHp) {
       const bw = 24;
       const bh = 3.5;
       const bx = sx - bw * 0.5;
-      const by = sy - height - 2;
+      const by = sy - height - (isBuilding || isGathering ? 16 : 2);
       const pct = Math.max(0, Math.min(1, u.hp / u.maxHp));
       ctx.fillStyle = 'rgba(0,0,0,0.72)';
       ctx.fillRect(bx, by, bw, bh);

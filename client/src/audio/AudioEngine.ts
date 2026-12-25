@@ -1,4 +1,4 @@
-import type { NationId } from '../../../shared/types';
+import type { AgeIndex, NationId } from '../../../shared/types';
 import { NATIONS } from '../../../shared/gameData';
 import { OPTIONAL_MUSIC_MANIFEST, OptionalMusicLoader, type MusicMood } from './musicLoader';
 
@@ -8,6 +8,7 @@ export type SfxEvent =
   | 'move_order'
   | 'attack_order'
   | 'build_start'
+  | 'build_hammer'
   | 'build_complete'
   | 'caravan_income'
   | 'tech_complete'
@@ -45,9 +46,37 @@ function loadSettings(): AudioSettingsState {
   return { muted: false, musicVolume: 0.45, sfxVolume: 0.65 };
 }
 
-// Pentatonic / modal frequencies (D dorian / minor / major palette)
-const PEACE_NOTES = [293.66, 329.63, 392.0, 440.0, 493.88, 587.33, 659.25];
-const WAR_BASS = [146.83, 146.83, 130.81, 164.81, 146.83, 174.61, 130.81, 110.0];
+// Era-progressive musical profiles ("developing times, rising times")
+interface EraMusicProfile {
+  stepMs: number;
+  droneFreq: number;
+  droneCutoff: number;
+  melody: number[];
+  bass: number[];
+  timbreOverride?: 'lyre' | 'oud' | 'brass' | 'flute';
+  percussionDensity: number;
+  brassPad: boolean;
+}
+
+const ERA_PROFILES: EraMusicProfile[] = [
+  // 0: Ancient — open modal, slow wooden/lyre pulse
+  { stepMs: 300, droneFreq: 73.42, droneCutoff: 150, melody: [293.66, 329.63, 392.0, 440.0, 587.33], bass: [73.42, 73.42, 98.0, 110.0], percussionDensity: 0.15, brassPad: false },
+  // 1: Classical — noble Dorian theme
+  { stepMs: 280, droneFreq: 73.42, droneCutoff: 175, melody: [293.66, 329.63, 349.23, 440.0, 493.88, 587.33], bass: [146.83, 130.81, 146.83, 110.0], percussionDensity: 0.25, brassPad: false },
+  // 2: Medieval — heroic fifths & frame drum
+  { stepMs: 260, droneFreq: 82.41, droneCutoff: 200, melody: [329.63, 392.0, 440.0, 493.88, 587.33, 659.25], bass: [164.81, 146.83, 130.81, 146.83], percussionDensity: 0.4, brassPad: false },
+  // 3: Gunpowder — martial rising brass & timpani
+  { stepMs: 242, droneFreq: 87.31, droneCutoff: 225, melody: [349.23, 440.0, 523.25, 587.33, 659.25], bass: [174.61, 164.81, 146.83, 130.81], timbreOverride: 'brass', percussionDensity: 0.55, brassPad: true },
+  // 4: Enlightenment — regal baroque arpeggio & horns
+  { stepMs: 228, droneFreq: 98.0, droneCutoff: 250, melody: [392.0, 440.0, 493.88, 587.33, 659.25, 783.99], bass: [196.0, 146.83, 164.81, 130.81], percussionDensity: 0.6, brassPad: true },
+  // 5: Industrial — driving march, iron pulse
+  { stepMs: 210, droneFreq: 73.42, droneCutoff: 290, melody: [293.66, 349.23, 440.0, 523.25, 587.33, 698.46], bass: [146.83, 146.83, 130.81, 164.81], timbreOverride: 'brass', percussionDensity: 0.8, brassPad: true },
+  // 6: Modern — dramatic cinematic minor ostinato
+  { stepMs: 196, droneFreq: 65.41, droneCutoff: 320, melody: [261.63, 311.13, 392.0, 466.16, 523.25, 622.25], bass: [130.81, 130.81, 116.54, 155.56], timbreOverride: 'brass', percussionDensity: 0.9, brassPad: true },
+  // 7: Information — high-tension pulsing synth brass
+  { stepMs: 184, droneFreq: 65.41, droneCutoff: 380, melody: [261.63, 293.66, 392.0, 440.0, 523.25, 659.25, 783.99], bass: [130.81, 116.54, 103.83, 155.56], timbreOverride: 'brass', percussionDensity: 1.0, brassPad: true },
+];
+
 const URGENT_STRINGS = [220.0, 233.08, 220.0, 196.0];
 
 interface ActiveExternalTrack {
@@ -75,14 +104,17 @@ export class AudioEngine {
   private settings: AudioSettingsState = loadSettings();
   private mood: MusicMood = 'PEACE_START';
   private nation: NationId = 'aurelia';
+  private age: AgeIndex = 0;
   private musicTimer: number | null = null;
   private stepIdx = 0;
   private activeSfxCount = 0;
   private maxPolyphony = 14;
   private lastCaravanAt = 0;
   private lastAlarmAt = 0;
+  private lastHammerAt = 0;
   private lastSfxByKind = new Map<SfxEvent, number>();
   private droneOsc: OscillatorNode | null = null;
+  private droneFilter: BiquadFilterNode | null = null;
   private moodHoldUntil = 0;
   private optionalMusic = new OptionalMusicLoader();
   private externalTrack: ActiveExternalTrack | null = null;
@@ -98,6 +130,20 @@ export class AudioEngine {
 
   setNation(nation: NationId) {
     this.nation = nation;
+  }
+
+  setAge(age: AgeIndex) {
+    if (this.age === age) return;
+    this.age = age;
+    const profile = ERA_PROFILES[age] ?? ERA_PROFILES[0];
+    if (this.ctx && this.droneOsc && this.droneFilter) {
+      const t = this.ctx.currentTime;
+      this.droneOsc.frequency.setTargetAtTime(profile.droneFreq, t, 1.2);
+      this.droneFilter.frequency.setTargetAtTime(profile.droneCutoff, t, 1.2);
+    }
+    if (this.unlocked) {
+      this.startMusicSequencer();
+    }
   }
 
   updateSettings(patch: Partial<AudioSettingsState>) {
@@ -259,19 +305,21 @@ export class AudioEngine {
 
   private startDrone() {
     if (!this.ctx || !this.peaceGain || this.droneOsc) return;
+    const profile = ERA_PROFILES[this.age] ?? ERA_PROFILES[0];
     const osc = this.ctx.createOscillator();
     const filter = this.ctx.createBiquadFilter();
     const g = this.ctx.createGain();
     osc.type = 'sawtooth';
-    osc.frequency.value = 73.42; // D2 warm historic drone
+    osc.frequency.value = profile.droneFreq;
     filter.type = 'lowpass';
-    filter.frequency.value = 180;
+    filter.frequency.value = profile.droneCutoff;
     g.gain.value = 0.09;
     osc.connect(filter);
     filter.connect(g);
     g.connect(this.peaceGain);
     osc.start();
     this.droneOsc = osc;
+    this.droneFilter = filter;
   }
 
   setMood(nextMood: MusicMood, holdSeconds = 0) {
@@ -373,6 +421,7 @@ export class AudioEngine {
 
   private startMusicSequencer() {
     if (this.musicTimer) window.clearInterval(this.musicTimer);
+    const profile = ERA_PROFILES[this.age] ?? ERA_PROFILES[0];
     this.musicTimer = window.setInterval(() => {
       if (!this.ctx || this.ctx.state !== 'running' || this.settings.muted) return;
       if (this.externalTrack?.mood === this.mood) return;
@@ -380,22 +429,33 @@ export class AudioEngine {
 
       const s = this.stepIdx++;
       const now = this.ctx.currentTime;
-      const timbre = NATIONS[this.nation]?.timbre ?? 'lyre';
+      const activeProfile = ERA_PROFILES[this.age] ?? ERA_PROFILES[0];
+      const timbre = activeProfile.timbreOverride ?? NATIONS[this.nation]?.timbre ?? 'lyre';
 
-      // PEACE layer: gentle plucked modal melody (~78 BPM)
-      if (this.peaceGain && s % 3 === 0 && Math.random() < 0.72) {
-        const freq = PEACE_NOTES[(s * 2 + Math.floor(Math.random() * 3)) % PEACE_NOTES.length];
-        this.playNationPluck(freq, now, timbre, this.peaceGain, 0.16);
+      // Rising era layer: evolves from modal lyre/oud to dramatic orchestral brass & pulse
+      if (this.peaceGain) {
+        if (s % 3 === 0 && Math.random() < (this.age >= 3 ? 0.84 : 0.72)) {
+          const freq = activeProfile.melody[(s * 2 + Math.floor(Math.random() * 2)) % activeProfile.melody.length];
+          this.playNationPluck(freq, now, timbre, this.peaceGain, this.age >= 5 ? 0.19 : 0.16);
+        }
+        if (s % 4 === 0 && Math.random() < activeProfile.percussionDensity * 0.75) {
+          this.playDrum(this.age >= 5 ? 64 : 82, now, this.peaceGain, 0.11 + this.age * 0.012);
+        }
+        if (activeProfile.brassPad && s % 16 === 0) {
+          const root = activeProfile.bass[0];
+          this.musicTone(root * 2, root * 2, 1.4, 'sawtooth', 0.06, now, this.peaceGain, 620 + this.age * 60);
+          this.musicTone(root * 3, root * 3, 1.3, 'sawtooth', 0.045, now + 0.04, this.peaceGain, 720 + this.age * 60);
+        }
       }
 
-      // WAR layer: taiko frame drum + ostinato bass (~112 BPM)
+      // WAR layer: taiko frame drum + ostinato bass
       if (this.warGain && (this.mood === 'WAR_ATTACK' || this.mood === 'UNDER_ATTACK')) {
         if (s % 2 === 0) {
           const hit = s % 4 === 0 ? 78 : 102;
           this.playDrum(hit, now, this.warGain, s % 4 === 0 ? 0.28 : 0.16);
         }
         if (s % 2 === 0) {
-          const bf = WAR_BASS[Math.floor(s / 2) % WAR_BASS.length];
+          const bf = activeProfile.bass[Math.floor(s / 2) % activeProfile.bass.length];
           this.playBassNote(bf, now, this.warGain, 0.16);
         }
       }
@@ -408,7 +468,40 @@ export class AudioEngine {
           this.playDrum(62, now, this.alertGain, 0.3);
         }
       }
-    }, 265);
+    }, profile.stepMs);
+  }
+
+  private musicTone(
+    f0: number,
+    f1: number,
+    dur: number,
+    type: OscillatorType,
+    vol: number,
+    t: number,
+    dest: AudioNode,
+    lpFreq?: number,
+  ) {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f0, t);
+    if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.18);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    if (lpFreq) {
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = lpFreq;
+      osc.connect(f);
+      f.connect(g);
+    } else {
+      osc.connect(g);
+    }
+    g.connect(dest);
+    osc.start(t);
+    osc.stop(t + dur + 0.05);
   }
 
   private playNationPluck(freq: number, t: number, timbre: 'lyre' | 'oud' | 'brass' | 'flute', dest: AudioNode, vol: number) {
@@ -416,10 +509,10 @@ export class AudioEngine {
     const osc = this.ctx.createOscillator();
     const filter = this.ctx.createBiquadFilter();
     const g = this.ctx.createGain();
-    osc.type = timbre === 'brass' ? 'sawtooth' : timbre === 'flute' ? 'sine' : timbre === 'oud' ? 'triangle' : 'triangle';
+    osc.type = timbre === 'brass' ? 'sawtooth' : timbre === 'flute' ? 'sine' : 'triangle';
     osc.frequency.setValueAtTime(freq, t);
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(timbre === 'flute' ? 1200 : timbre === 'brass' ? 700 : 1800, t);
+    filter.frequency.setValueAtTime(timbre === 'flute' ? 1200 : timbre === 'brass' ? 780 : 1800, t);
     filter.frequency.exponentialRampToValueAtTime(320, t + 1.1);
     g.gain.setValueAtTime(0.0001, t);
     g.gain.linearRampToValueAtTime(vol, t + (timbre === 'flute' ? 0.08 : 0.015));
@@ -514,6 +607,7 @@ export class AudioEngine {
     // Per-event throttling so large battles never clip
     if (kind === 'caravan_income' && nowMs - this.lastCaravanAt < 4000) return;
     if (kind === 'city_alarm' && nowMs - this.lastAlarmAt < 15000) return;
+    if (kind === 'build_hammer' && nowMs - this.lastHammerAt < 460) return;
     const last = this.lastSfxByKind.get(kind) ?? 0;
     const minGap = kind === 'melee_hit' || kind === 'arrow_shot' ? 95 : kind === 'musket_shot' ? 85 : kind === 'cannon_boom' ? 160 : 40;
     if (nowMs - last < minGap) return;
@@ -521,6 +615,7 @@ export class AudioEngine {
 
     this.lastSfxByKind.set(kind, nowMs);
     if (kind === 'caravan_income') this.lastCaravanAt = nowMs;
+    if (kind === 'build_hammer') this.lastHammerAt = nowMs;
     if (kind === 'city_alarm') {
       this.lastAlarmAt = nowMs;
       this.setMood('UNDER_ATTACK', 18);
@@ -549,7 +644,19 @@ export class AudioEngine {
         break;
       case 'build_start':
         this.tone(190 * pitch, 120 * pitch, 0.09, 'square', 0.16, t);
+        this.tone(360 * pitch, 210 * pitch, 0.07, 'triangle', 0.18, t + 0.05);
         break;
+      case 'build_hammer': {
+        // Procedural "took-took-took" hammering & tool clatter (+ light machinery in Industrial+)
+        const hits = this.age >= 5 ? 3 : 2;
+        for (let i = 0; i < hits; i++) {
+          const dt = i * (this.age >= 5 ? 0.12 : 0.155) + Math.random() * 0.025;
+          const hp = 0.9 + Math.random() * 0.22;
+          this.tone((this.age >= 5 ? 410 : 280) * hp, 115 * hp, 0.048, 'triangle', 0.14, t + dt);
+          this.noise(0.04, (this.age >= 5 ? 2400 : 1450) * hp, 'bandpass', 0.12, t + dt);
+        }
+        break;
+      }
       case 'build_complete':
         this.tone(392 * pitch, 392 * pitch, 0.35, 'triangle', 0.26, t);
         this.tone(587.33 * pitch, 587.33 * pitch, 0.45, 'sine', 0.22, t + 0.06);

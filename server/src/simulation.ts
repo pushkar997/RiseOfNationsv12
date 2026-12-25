@@ -189,9 +189,30 @@ export class GameSimulation {
       city.cityName = n.cityNames[0] ?? 'Capital';
 
       // Spawn starting Citizens (4) and Scout (1)
+      const nearestForests = this.findNearestForestTiles(spawn.x + 1, spawn.y + 1, 14, 4);
       for (let i = 0; i < 4; i++) {
         const angle = (i / 4) * Math.PI * 2 + 0.4;
-        this.spawnUnit(player.id, 'citizen', spawn.x + 1 + Math.cos(angle) * 2.1, spawn.y + 1 + Math.sin(angle) * 2.1);
+        const citizen = this.spawnUnit(
+          player.id,
+          'citizen',
+          spawn.x + 1 + Math.cos(angle) * 2.1,
+          spawn.y + 1 + Math.sin(angle) * 2.1,
+        );
+        // Auto-assign starting citizens so workers are immediately visible & productive
+        if (nearestForests.length > 0 && i < 3) {
+          const ft = nearestForests[i % nearestForests.length];
+          citizen.state = 'gather';
+          citizen.gatherResource = 'timber';
+          citizen.targetPos = { x: ft.x + 0.5, y: ft.y + 0.5 };
+          citizen.path = this.findPath(citizen.x, citizen.y, ft.x + 0.5, ft.y + 0.5, false);
+        } else {
+          const fx = clamp(spawn.x - 1, 1, MAP_WIDTH - 2);
+          const fy = clamp(spawn.y + 1, 1, MAP_HEIGHT - 2);
+          citizen.state = 'gather';
+          citizen.gatherResource = 'food';
+          citizen.targetPos = { x: fx + 0.5, y: fy + 0.5 };
+          citizen.path = this.findPath(citizen.x, citizen.y, fx + 0.5, fy + 0.5, false);
+        }
       }
       this.spawnUnit(player.id, 'scout', spawn.x + 3.2, spawn.y + 1.0);
 
@@ -226,6 +247,23 @@ export class GameSimulation {
     if (flying) return true;
     const t = this.mapData.tiles[ty * MAP_WIDTH + tx];
     return t !== 'water' && t !== 'mountain';
+  }
+
+  findNearestForestTiles(cx: number, cy: number, maxR = 14, limit = 4): Vec2[] {
+    const found: { x: number; y: number; d: number }[] = [];
+    const x0 = Math.max(0, Math.floor(cx) - maxR);
+    const x1 = Math.min(MAP_WIDTH - 1, Math.floor(cx) + maxR);
+    const y0 = Math.max(0, Math.floor(cy) - maxR);
+    const y1 = Math.min(MAP_HEIGHT - 1, Math.floor(cy) + maxR);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        if (this.mapData.tiles[y * MAP_WIDTH + x] === 'forest') {
+          found.push({ x, y, d: Math.hypot(x + 0.5 - cx, y + 0.5 - cy) });
+        }
+      }
+    }
+    found.sort((a, b) => a.d - b.d);
+    return found.slice(0, limit).map(({ x, y }) => ({ x, y }));
   }
 
   findFreeTileNear(cx: number, cy: number, size: number, maxR = 6): Vec2 | null {

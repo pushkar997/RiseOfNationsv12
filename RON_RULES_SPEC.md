@@ -1,55 +1,62 @@
-# Classic Rise of Nations (2003 / Extended Edition) — Authoritative Mechanics Spec
+# Rise of Nations: Extended Edition — Rules & Architecture Spec (Corrected)
 
-Target architecture for **Epochs of Dominion** expansion (keep current `server/` + `client/` working while upgrading in sequential slices).
+This spec replaces earlier simplified drafts with verified **Rise of Nations: Extended Edition** (including *Thrones & Patriots*) rules to guide incremental TypeScript expansion of **Epochs of Dominion**.
 
-## 1. Core Simulation Constants
-- **Tick Rate:** 10–15 Hz authoritative server tick (`economyWindow = 30s`, e.g., 450 ticks at 15 Hz or 300 ticks at 10 Hz).
-- **Map Scale:** Expand from `36×24` to `72×48` (4× area) with ocean borders, islands, shallow crossings, and `archipelago` map.
-- **Commerce Limit (Resource flow cap per 30s):** Food, Timber, Metal, Wealth, Oil start at `70/30s`; step via Commerce tech `70 → 100 → 150 → 200 → 260 → 320 → 400 → 500 → 999`. Knowledge ignores Commerce Limit (caps at `999`).
-- **Population Limit:** Starts at `25`, `+25` per Military tech up to `200` at Military 7. Artillery & most ships cost `2` pop; others `1` pop. Queued units freeze at 100% if at cap.
+## 1. Key Corrections Over Earlier Drafts
 
-## 2. Diplomacy State Machine (Always-Connected Pairs)
-Every pair `(A, B)` is always in `ally`, `peace`, or `war`:
-- **Ally:** `0` attrition inside each other's borders; can build inside ally territory; international Caravan trade (Commerce 3+) pays **full income to both nations** simultaneously. Breaking an alliance drops to `peace` first.
-- **Peace (Neutral):** Foreign military units & buildings take **+200% attrition (3×)** compared to War; no building; no trade. Declaring War costs Wealth.
-- **War:** Standard attrition rate; no building; no trade. Attacking an ally auto-flips to War.
-- **World Government (Future Tech):** Forces permanent War on all non-allies; disables Peace; instant assimilation & victory timers.
+| System | Accurate Extended Edition Rule |
+|---|---|
+| **Diplomacy** | Directional stances per ordered pair (`stances[targetId]`: `war \| peace \| alliance`). Effective relation: `war` if **either** declares war; `ally` only if **both** choose alliance; otherwise `peace`. Cancelling an alliance drops to `peace` first. |
+| **Attrition** | Standard base period is **48 simulation frames** (at 15 Hz), modified by territory owner's attrition strength and Forage/Supply/Logistics techs. **Peace** has its own special **8-frame** attrition period. |
+| **City Capture** | Reducing a City Center to `0 HP` does **not** destroy or immediately transfer it. Infantry must approach, and attacker military strength inside the city radius must exceed defender strength. |
+| **City Assimilation** | Surrounding territory becomes **neutral** while assimilation runs. Territory transfers to the new owner once assimilation finishes. |
+| **City Growth** | Stock thresholds require **more than 5** distinct building types (**6**) for Large City and **more than 9** (**10**) for Major City inside the city radius. |
+| **Economy** | Income accumulates **continuously** via fixed-point fractional remainder each tick (rates displayed per 30s). Commerce Limit caps **income rate**, not treasury size (cap `999`; Knowledge ignores Commerce Limit and caps at `999`). |
+| **Territory** | Computed over **4×4 tile blocks** comparing weighted influence from Cities, Forts, Temples, Wonders, and Civic tech — not simple circles. |
+| **Combat Flanking** | Ordinary land units: Front `1.0×`, Rear `1.5×`, Flank `2.0×`. Mounted units (~`7%`/level) and vehicles (~`6%`/level) receive much smaller flank bonuses. |
+| **Caravans** | Individual route valuation based on city sizes, associated buildings, distance, international status, and bonuses. One route per city pair. Pays half value to each participating city. |
+| **Victory** | Wonder points and Territory % (`30%–90%`, default `70%`) are configurable. Losing the lead **pauses** the countdown rather than resetting it. |
 
-## 3. Borders, Attrition & Supply Wagons
-- Borders push from: Cities (Small→Large→Major), Civic Library tech, Temples (+Religion), Forts/Castles, and Wonders.
-- Building outside own/ally borders blocked except coastal colonization on a new landmass after Commerce 2 (`Coinage`).
-- **Attrition:** Base `1 HP / 3.2s` for land military units in non-allied territory. Each Tower Attrition tech doubles the rate. Buildings take fixed `8 HP / 2.1s` (not shielded by Supply Wagons).
-- **Immunities:** Scouts, Spies, Supply Wagons, Air & Naval units (standard modes).
-- **Supply Wagon:** Medieval Age, Siege Factory. `80F / 80T` ramping `+40/+40` (cap `240/240`). `90 HP`, `14`-tile radius, shields own units only (never allies), speeds nearby siege reload.
+## 2. Core Simulation Timing
 
-## 4. Cities — Capture & Assimilation (Cannot Be Destroyed)
-Dropping a City to `0 HP` and moving Infantry or Cavalry adjacent flips ownership immediately (along with its civic buildings & Wonders):
-| Tier | Unlock | HP | Armor | Garrison | Eco Radius | Building HP Aura |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Small City | Starting / founded | 1,200 | 3 | 10 | 20 | Base |
-| Large City | Medieval + 5 unique buildings | 2,500 | 5 | 15 | 24 | +35% |
-| Major City | Industrial + 9 unique buildings | 5,000 | 7 | 20 | 28 | +70% |
+- **Simulation Tick**: Fixed `15 Hz` (`15 frames = 1 second`) decoupled from `60 FPS` Canvas rendering (`requestAnimationFrame` + interpolation). (Current repo runs `10 Hz`; migrate carefully when ready.)
+- **Update Order (Proposed)**:
+  1. Apply player commands
+  2. Technology & production queues
+  3. Diplomacy & territory (`4×4` blocks)
+  4. Unit order queues, movement & collisions
+  5. Combat, attrition & supply wagons
+  6. Continuous economy, shared market & caravans
+  7. City growth, capture & assimilation
+  8. Victory conditions & Armageddon clock
 
-- **Assimilation:** ~133s default (cannot train Citizens, garrison, or self-repair during assimilation).
-- **Razing constraints:** Cannot raze Capital; cannot raze city while civic buildings remain in radius.
+## 3. Governments & Patriots (Thrones & Patriots)
 
-## 5. Naval & Island Expansion Layer (New)
-- **Dock:** Coastal building placed on land adjacent to water. Trains ships & serves as naval repair/drop-off.
-- **Transport Ship:** Carries up to 6 land units across ocean to colonize islands.
-- **Warship:** Age-scaled (`Trireme → Caravel → Frigate → Destroyer → Missile Cruiser`).
-- **Water-only pathfinding** for ships; shallow water crossings for islands where appropriate.
+Senate unlocks in the Classical Age (building it in a non-capital city moves the capital). One choice per tier; earlier bonuses stack:
 
-## 6. Combat, Economy, Market & Victory
-- **Counters:** Heavy Infantry (Pikemen) > Cavalry; Ranged (Archers) > Heavy Infantry; Cavalry > Ranged / Light Infantry / Siege.
-- **Flanking / Positional:** Front `1.0×`, Rear `1.5×`, Flank `2.0×`.
-- **Caravans:** Cap `1 + Commerce level`. Formula: `(2 + 2×Large + 4×Major + BuildingsInEitherRadius) × DistanceMultiplier` (capped at `2.0×`). Base `10F/30T`, ramps `+10F/+5T`, `90 HP`, `50W` plunder.
-- **Market:** Unlocks Commerce 1 (`Barter`); Buy/Sell opens Commerce 2 (`Coinage`). Knowledge untradeable. Global dynamic supply/demand price drift.
-- **Armageddon Clock:** Starts at `4 + N_nations + 2×N_teams` on first nuke. Each nuke `-1` (0 = global defeat). Missile Shield Future Tech `+2`.
-- **Victory:** Capital timer / Conquest, `70%` Territory (configurable `50–60%`), or Wonder Point lead (`+8` default).
+| Tier / Age | Choice A | Choice B |
+|---|---|---|
+| **Classical** | **Despotism** (cheaper Military tech/units) — *Despot* | **Republic** (higher Commerce Limit) — *Senator* |
+| **Gunpowder** | **Monarchy** (cheaper/faster Cavalry) — *King* | **Democracy** (cheaper non-Library tech) — *President* |
+| **Industrial** | **Socialism** (cheaper/faster Factory/Airbase/Dock units) — *Comrade* | **Capitalism** (+100 Oil/30s, +500 Oil) — *CEO* |
 
-## 7. Deterministic Server Tick Order
-1. Diplomacy & border recomputation
-2. Economy accumulation (clamp to `commerceLimit`, Knowledge uncapped to `999`) + Market price reversion
-3. War Zone Attrition (land units + buildings outside non-allied borders, check Supply Wagon radius)
-4. Combat (RPS counter + facing dot product + siege reload) & City Capture/Assimilation
-5. Victory & Armageddon Clock evaluation → broadcast compact diffs
+One Patriot allowed per player at a time.
+
+## 4. Recommended Modular Split (When Expanding)
+
+Keep simulation separate from rendering and avoid a single giant `simulation.ts`. Split incrementally into:
+- `server/src/simulation/diplomacy.ts` (directional stances, tribute tax `51% + 7% × commerceLevel`)
+- `server/src/simulation/territory.ts` (`4×4` influence blocks, border tinting including mountains/forests)
+- `server/src/simulation/cities.ts` (capture strength check, neutral assimilation, 6/10 growth)
+- `server/src/simulation/economy.ts` (continuous fixed-point income, Commerce Limit, shared Market)
+- `server/src/simulation/combat.ts` (order queues, counter matrix, directional flanking, garrisons, attrition)
+- `server/src/simulation/naval.ts` (`dock`, `warship`, `transport_ship`, water pathfinding)
+
+## 5. Already-Prepared Sprite Assets
+
+All isometric WebP assets live in `client/public/assets/` (30° angle, warm top-left sunlight, chroma-keyed `#FF00FF`, compressed):
+- **Terrain**: `grass.webp`, `forest.webp`, `mountain.webp`
+- **Buildings**: `city`, `barracks`, `market`, `farm`, `temple`, `library`, `tower`, `woodcutter`, `granary`, `dock` (`_ancient.webp`)
+- **Units**: `citizen`, `scout`, `light_infantry`, `heavy_infantry`, `ranged`, `cavalry`, `caravan`, `warship`, `transport_ship` (`.webp`)
+
+*(Note: `dock_ancient.webp`, `warship.webp`, and `transport_ship.webp` are staged and ready to add to `manifest.json` once Codex adds naval types to `shared/types.ts`.)*

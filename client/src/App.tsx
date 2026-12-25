@@ -62,17 +62,44 @@ export function App() {
     gameSocket.send(msg);
   }, []);
 
-  const updateCaravanAudio = (gameSnapshot: GameSnapshot) => {
+  const lastBuildHammerRef = useRef(0);
+
+  const updateCaravanAudio = useCallback((gameSnapshot: GameSnapshot) => {
     if (gameSnapshot.phase !== 'playing') {
       audioEngine.setCaravanMovingCount(0);
       return;
     }
     let movingCaravans = 0;
+    const pid = playerIdRef.current;
+    const meState = pid ? gameSnapshot.players.find((p) => p.id === pid) : undefined;
+    if (meState) {
+      audioEngine.setNation(meState.nation);
+      audioEngine.setAge(meState.age);
+    }
+    let isConstructing = false;
     for (const unit of gameSnapshot.units) {
       if (unit.type === 'caravan' && Math.hypot(unit.vx, unit.vy) > 0.2) movingCaravans++;
+      if (pid && unit.ownerId === pid && unit.type === 'citizen' && unit.state === 'build') {
+        isConstructing = true;
+      }
+    }
+    if (!isConstructing && pid) {
+      for (const b of gameSnapshot.buildings) {
+        if (b.ownerId === pid && !b.built) {
+          isConstructing = true;
+          break;
+        }
+      }
     }
     audioEngine.setCaravanMovingCount(movingCaravans);
-  };
+    if (isConstructing) {
+      const nowMs = performance.now();
+      if (nowMs - lastBuildHammerRef.current > 760) {
+        lastBuildHammerRef.current = nowMs;
+        audioEngine.play('build_hammer');
+      }
+    }
+  }, []);
 
   const handleServerEvent = useCallback((ev: GameEvent) => {
     const pid = playerIdRef.current;

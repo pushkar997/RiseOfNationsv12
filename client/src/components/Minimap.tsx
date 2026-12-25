@@ -23,13 +23,15 @@ export function Minimap({ mapData, snapshot, renderer }: MinimapProps) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const tw = MW / MAP_WIDTH;
-    const th = MH / MAP_HEIGHT;
+    const mapW = mapData.width || MAP_WIDTH;
+    const mapH = mapData.height || MAP_HEIGHT;
+    const tw = MW / mapW;
+    const th = MH / mapH;
 
     // Terrain
-    for (let y = 0; y < MAP_HEIGHT; y++) {
-      for (let x = 0; x < MAP_WIDTH; x++) {
-        const t = mapData.tiles[y * MAP_WIDTH + x];
+    for (let y = 0; y < mapH; y++) {
+      for (let x = 0; x < mapW; x++) {
+        const t = mapData.tiles[y * mapW + x];
         if (t === 'water') ctx.fillStyle = '#1d5d8f';
         else if (t === 'bridge') ctx.fillStyle = '#b9afa0';
         else if (t === 'forest') ctx.fillStyle = '#2d5a34';
@@ -43,9 +45,9 @@ export function Minimap({ mapData, snapshot, renderer }: MinimapProps) {
 
     // Territory tints
     const pColor = new Map(snapshot.players.map((p) => [p.id, p.color]));
-    for (let y = 0; y < MAP_HEIGHT; y++) {
-      for (let x = 0; x < MAP_WIDTH; x++) {
-        const owner = snapshot.territory[y * MAP_WIDTH + x];
+    for (let y = 0; y < mapH; y++) {
+      for (let x = 0; x < mapW; x++) {
+        const owner = snapshot.territory[y * mapW + x];
         if (!owner) continue;
         const c = pColor.get(owner);
         if (!c) continue;
@@ -79,8 +81,8 @@ export function Minimap({ mapData, snapshot, renderer }: MinimapProps) {
     if (renderer) {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const worldW = MAP_WIDTH * TILE_PX;
-      const worldH = MAP_HEIGHT * TILE_PX;
+      const worldW = mapW * TILE_PX;
+      const worldH = mapH * TILE_PX;
       const halfW = vw / (2 * renderer.camera.zoom);
       const halfH = vh / (2 * renderer.camera.zoom);
       const rx = ((renderer.camera.x - halfW) / worldW) * MW;
@@ -95,12 +97,12 @@ export function Minimap({ mapData, snapshot, renderer }: MinimapProps) {
 
   const jumpCamera = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
-    if (!canvas || !renderer) return;
+    if (!canvas || !renderer || !mapData) return;
     const rect = canvas.getBoundingClientRect();
     const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
-    renderer.camera.x = nx * MAP_WIDTH * TILE_PX;
-    renderer.camera.y = ny * MAP_HEIGHT * TILE_PX;
+    renderer.camera.x = nx * (mapData.width || MAP_WIDTH) * TILE_PX;
+    renderer.camera.y = ny * (mapData.height || MAP_HEIGHT) * TILE_PX;
     renderer.clampCamera();
   };
 
