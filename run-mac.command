@@ -10,6 +10,10 @@ fi
 if [ ! -d "node_modules" ]; then
   echo "Installing dependencies..."
   npm install
+elif ! node -e "require('@tailwindcss/oxide')" >/dev/null 2>&1; then
+  echo "Detected missing native binding for @tailwindcss/oxide (npm/cli#4828). Reinstalling cleanly for macOS..."
+  rm -rf node_modules package-lock.json
+  npm install
 fi
 
 exec npm run dev:lan
