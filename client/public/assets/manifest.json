@@ -1,5 +1,68 @@
 {
-  "terrain": {},
-  "buildings": {},
-  "units": {}
+  "terrain": {
+    "grass": { "src": "terrain/grass.webp", "scale": 1.0 },
+    "forest": { "src": "terrain/forest.webp", "scale": 1.15 },
+    "mountain": { "src": "terrain/mountain.webp", "scale": 1.15 }
+  },
+  "buildings": {
+    "city": {
+      "default": { "src": "buildings/city_ancient.webp", "scale": 1.18 },
+      "ancient-medieval": { "src": "buildings/city_ancient.webp", "scale": 1.18 }
+    },
+    "barracks": {
+      "default": { "src": "buildings/barracks_ancient.webp", "scale": 1.25 },
+      "ancient-medieval": { "src": "buildings/barracks_ancient.webp", "scale": 1.25 }
+    },
+    "market": {
+      "default": { "src": "buildings/market_ancient.webp", "scale": 1.22 },
+      "ancient-medieval": { "src": "buildings/market_ancient.webp", "scale": 1.22 }
+    },
+    "farm": {
+      "default": { "src": "buildings/farm_ancient.webp", "scale": 1.15 },
+      "ancient-medieval": { "src": "buildings/farm_ancient.webp", "scale": 1.15 }
+    },
+    "temple": {
+      "default": { "src": "buildings/temple_ancient.webp", "scale": 1.22 },
+      "ancient-medieval": { "src": "buildings/temple_ancient.webp", "scale": 1.22 }
+    },
+    "library": {
+      "default": { "src": "buildings/library_ancient.webp", "scale": 1.25 },
+      "ancient-medieval": { "src": "buildings/library_ancient.webp", "scale": 1.25 }
+    },
+    "tower": {
+      "default": { "src": "buildings/tower_ancient.webp", "scale": 1.2 },
+      "ancient-medieval": { "src": "buildings/tower_ancient.webp", "scale": 1.2 }
+    },
+    "woodcutter": {
+      "default": { "src": "buildings/woodcutter_ancient.webp", "scale": 1.18 },
+      "ancient-medieval": { "src": "buildings/woodcutter_ancient.webp", "scale": 1.18 }
+    },
+    "granary": {
+      "default": { "src": "buildings/granary_ancient.webp", "scale": 1.18 },
+      "ancient-medieval": { "src": "buildings/granary_ancient.webp", "scale": 1.18 }
+    }
+  },
+  "units": {
+    "citizen": {
+      "default": { "src": "units/citizen.webp", "scale": 0.9 }
+    },
+    "scout": {
+      "default": { "src": "units/scout.webp", "scale": 0.95 }
+    },
+    "light_infantry": {
+      "default": { "src": "units/light_infantry.webp", "scale": 0.98 }
+    },
+    "heavy_infantry": {
+      "default": { "src": "units/heavy_infantry.webp", "scale": 1.0 }
+    },
+    "ranged": {
+      "default": { "src": "units/ranged.webp", "scale": 0.95 }
+    },
+    "cavalry": {
+      "default": { "src": "units/cavalry.webp", "scale": 1.15 }
+    },
+    "caravan": {
+      "default": { "src": "units/caravan.webp", "scale": 1.2 }
+    }
+  }
 }

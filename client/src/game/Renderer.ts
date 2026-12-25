@@ -680,14 +680,44 @@ export class GameRenderer {
           }
           drawBuildingSilhouette(ctx, b, player.age, player.color, px, py, pw, ph, timeSec, gameAssets);
           if (b.type === 'city' && b.built) {
+            // Animated waving nation flag banner above every city
+            const fx = px + pw * 0.5;
+            const fy = py - 24;
+            const wave = Math.sin(timeSec * 4.5 + b.tx) * 2.5;
+            ctx.strokeStyle = '#2c2218';
+            ctx.lineWidth = 2.4;
+            ctx.beginPath();
+            ctx.moveTo(fx, py + 2);
+            ctx.lineTo(fx, fy);
+            ctx.stroke();
+            ctx.fillStyle = player.color;
+            ctx.strokeStyle = b.isCapital ? '#fde047' : '#ffffff';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(fx, fy);
+            ctx.quadraticCurveTo(fx + 10, fy - 2 + wave, fx + 20, fy + 3 + wave * 0.7);
+            ctx.lineTo(fx + 16, fy + 8 + wave * 0.5);
+            ctx.lineTo(fx + 20, fy + 13 + wave * 0.7);
+            ctx.quadraticCurveTo(fx + 10, fy + 11 + wave, fx, fy + 13);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            // City nameplate with nation color swatch
             const label = `${b.isCapital ? '★ ' : ''}${b.cityName ?? 'City'}`;
             ctx.font = 'bold 11px sans-serif';
             ctx.textAlign = 'center';
-            const tw = ctx.measureText(label).width + 10;
-            ctx.fillStyle = 'rgba(15, 13, 10, 0.76)';
-            ctx.fillRect(px + pw * 0.5 - tw * 0.5, py + ph - 2, tw, 16);
+            const tw = ctx.measureText(label).width + 22;
+            const lx = px + pw * 0.5 - tw * 0.5;
+            ctx.fillStyle = 'rgba(15, 13, 10, 0.84)';
+            ctx.fillRect(lx, py + ph - 2, tw, 17);
+            ctx.fillStyle = player.color;
+            ctx.fillRect(lx, py + ph - 2, 6, 17);
+            ctx.strokeStyle = b.isCapital ? '#fde047' : player.color;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(lx, py + ph - 2, tw, 17);
             ctx.fillStyle = b.isCapital ? '#fde047' : '#f5f0e6';
-            ctx.fillText(label, px + pw * 0.5, py + ph + 10);
+            ctx.fillText(label, px + pw * 0.5 + 3, py + ph + 10);
           }
           if (!b.built || b.hp < b.maxHp || b.id === this.selectedBuildingId) {
             const bw = pw - 10;
