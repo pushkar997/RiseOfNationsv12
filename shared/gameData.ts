@@ -1,0 +1,1315 @@
+import type {
+  AgeIndex,
+  BuildingType,
+  LibraryTrack,
+  MapData,
+  MapId,
+  MapTileNode,
+  NationId,
+  PartialResourceBag,
+  ResourceId,
+  TerrainType,
+  TradeResourceId,
+  UnitType,
+  Vec2,
+} from './types.js';
+
+export const MAP_WIDTH = 36;
+export const MAP_HEIGHT = 24;
+export const TILE_PX = 48; // World logical tile size at zoom=1.0
+export const TICK_RATE_HZ = 10;
+export const TICK_DT = 1 / TICK_RATE_HZ;
+export const WONDER_HOLD_SECONDS = 120;
+export const TERRITORY_VICTORY_PCT = 70;
+export const RECONNECT_WINDOW_MS = 60_000;
+export const MAX_FARMS_PER_CITY = 5;
+export const MAX_SCHOLARS_PER_UNIVERSITY = 7;
+
+export const RESOURCE_IDS: ResourceId[] = ['food', 'timber', 'metal', 'oil', 'wealth', 'knowledge'];
+export const TRADE_RESOURCES: TradeResourceId[] = ['food', 'timber', 'metal', 'oil'];
+
+export const RESOURCE_META: Record<ResourceId, { name: string; color: string; short: string }> = {
+  food: { name: 'Food', color: '#eab308', short: 'F' },
+  timber: { name: 'Timber', color: '#a16207', short: 'T' },
+  metal: { name: 'Metal', color: '#94a3b8', short: 'M' },
+  oil: { name: 'Oil', color: '#475569', short: 'O' },
+  wealth: { name: 'Wealth', color: '#f59e0b', short: 'W' },
+  knowledge: { name: 'Knowledge', color: '#38bdf8', short: 'K' },
+};
+
+export interface NationDef {
+  id: NationId;
+  name: string;
+  epithet: string;
+  color: string;
+  borderColor: string;
+  fillRgba: string;
+  timbre: 'lyre' | 'oud' | 'brass' | 'flute';
+  bonuses: string[];
+  cityNames: string[];
+  libUniTimberMult: number;
+  librarySpeedMult: number;
+  startsWithMarket: boolean;
+  extraCaravanCap: number;
+  caravanWealthMult: number;
+  caravanHpMult: number;
+  templeExtraBorder: number;
+  towerFortHpMult: number;
+  heavyInfantryHpMult: number;
+  farmTimberMult: number;
+  granaryStartsUnlocked: boolean;
+  gatherSpeedMult: number;
+}
+
+export const NATIONS: Record<NationId, NationDef> = {
+  aurelia: {
+    id: 'aurelia',
+    name: 'Aurelia',
+    epithet: 'Scholars of the Star',
+    color: '#2563eb',
+    borderColor: '#60a5fa',
+    fillRgba: 'rgba(37, 99, 235, 0.22)',
+    timbre: 'lyre',
+    bonuses: ['Libraries & Universities -40% Timber', 'Library research +50% faster'],
+    cityNames: ['Aurelium', 'Solace', 'Lyceum', 'Veritas', 'Celestia', 'Astrum'],
+    libUniTimberMult: 0.6,
+    librarySpeedMult: 1.5,
+    startsWithMarket: false,
+    extraCaravanCap: 0,
+    caravanWealthMult: 1.0,
+    caravanHpMult: 1.0,
+    templeExtraBorder: 0,
+    towerFortHpMult: 1.0,
+    heavyInfantryHpMult: 1.0,
+    farmTimberMult: 1.0,
+    granaryStartsUnlocked: false,
+    gatherSpeedMult: 1.0,
+  },
+  vespera: {
+    id: 'vespera',
+    name: 'Vespera',
+    epithet: 'Merchants of Gold',
+    color: '#d97706',
+    borderColor: '#fbbf24',
+    fillRgba: 'rgba(217, 119, 6, 0.22)',
+    timbre: 'oud',
+    bonuses: ['Starts with a Market', '+1 Caravan cap', 'Caravans +15% Wealth & +25% HP'],
+    cityNames: ['Vesper', 'Aureus', 'Portus', 'Mercia', 'Gildhall', 'Caravane'],
+    libUniTimberMult: 1.0,
+    librarySpeedMult: 1.0,
+    startsWithMarket: true,
+    extraCaravanCap: 1,
+    caravanWealthMult: 1.15,
+    caravanHpMult: 1.25,
+    templeExtraBorder: 0,
+    towerFortHpMult: 1.0,
+    heavyInfantryHpMult: 1.0,
+    farmTimberMult: 1.0,
+    granaryStartsUnlocked: false,
+    gatherSpeedMult: 1.0,
+  },
+  kaldor: {
+    id: 'kaldor',
+    name: 'Kaldor',
+    epithet: 'Iron Bastion',
+    color: '#dc2626',
+    borderColor: '#f87171',
+    fillRgba: 'rgba(220, 38, 38, 0.22)',
+    timbre: 'brass',
+    bonuses: ['Temples push +1 border tile', 'Towers & Forts +20% HP', 'Heavy Infantry +10% HP'],
+    cityNames: ['Kaldorim', 'Redkeep', 'Bastion', 'Ironspire', 'Citadel', 'Valor'],
+    libUniTimberMult: 1.0,
+    librarySpeedMult: 1.0,
+    startsWithMarket: false,
+    extraCaravanCap: 0,
+    caravanWealthMult: 1.0,
+    caravanHpMult: 1.0,
+    templeExtraBorder: 1,
+    towerFortHpMult: 1.2,
+    heavyInfantryHpMult: 1.1,
+    farmTimberMult: 1.0,
+    granaryStartsUnlocked: false,
+    gatherSpeedMult: 1.0,
+  },
+  verdant: {
+    id: 'verdant',
+    name: 'Verdant',
+    epithet: 'Keepers of Harvest',
+    color: '#059669',
+    borderColor: '#34d399',
+    fillRgba: 'rgba(5, 150, 105, 0.22)',
+    timbre: 'flute',
+    bonuses: ['Farms -30% Timber', 'Granary bonus starts unlocked', 'Citizens gather +10% faster'],
+    cityNames: ['Sylvan', 'Greenvale', 'Meadow', 'Briarwood', 'Oakhaven', 'Bloom'],
+    libUniTimberMult: 1.0,
+    librarySpeedMult: 1.0,
+    startsWithMarket: false,
+    extraCaravanCap: 0,
+    caravanWealthMult: 1.0,
+    caravanHpMult: 1.0,
+    templeExtraBorder: 0,
+    towerFortHpMult: 1.0,
+    heavyInfantryHpMult: 1.0,
+    farmTimberMult: 0.7,
+    granaryStartsUnlocked: true,
+    gatherSpeedMult: 1.1,
+  },
+};
+
+export const NATION_LIST: NationId[] = ['aurelia', 'vespera', 'kaldor', 'verdant'];
+
+export interface AgeDef {
+  index: AgeIndex;
+  name: string;
+  techReq: number;
+  cost: PartialResourceBag;
+  researchTime: number; // seconds at Standard pace
+  borderBonus: number;
+  unitScale: number; // HP/damage multiplier per age
+  unlocks: string[];
+  accentColor: string;
+}
+
+export const AGES: AgeDef[] = [
+  {
+    index: 0,
+    name: 'Ancient',
+    techReq: 0,
+    cost: {},
+    researchTime: 0,
+    borderBonus: 0,
+    unitScale: 1.0,
+    unlocks: ['City', 'Farm', 'Camp', 'Market', 'Library', 'Temple', 'Barracks', 'Tower'],
+    accentColor: '#b45309',
+  },
+  {
+    index: 1,
+    name: 'Classical',
+    techReq: 2,
+    cost: { food: 250 },
+    researchTime: 25,
+    borderBonus: 1,
+    unitScale: 1.18,
+    unlocks: ['Metal', 'Knowledge', 'Cavalry', 'Siege', 'University', 'Granary', 'Mine', 'Fort'],
+    accentColor: '#0284c7',
+  },
+  {
+    index: 2,
+    name: 'Medieval',
+    techReq: 6,
+    cost: { food: 250, knowledge: 250 },
+    researchTime: 30,
+    borderBonus: 1,
+    unitScale: 1.38,
+    unlocks: ['Supply Wagon', 'Lumber Mill', 'Smelter'],
+    accentColor: '#6d28d9',
+  },
+  {
+    index: 3,
+    name: 'Gunpowder',
+    techReq: 10,
+    cost: { food: 500, knowledge: 500 },
+    researchTime: 35,
+    borderBonus: 2,
+    unitScale: 1.62,
+    unlocks: ['Pike/Musket/Cannon visuals', 'Wonder'],
+    accentColor: '#b91c1c',
+  },
+  {
+    index: 4,
+    name: 'Enlightenment',
+    techReq: 14,
+    cost: { food: 500, knowledge: 1000 },
+    researchTime: 40,
+    borderBonus: 3,
+    unitScale: 1.88,
+    unlocks: ['Line Infantry', 'Field Artillery', 'Expanded Borders'],
+    accentColor: '#0f766e',
+  },
+  {
+    index: 5,
+    name: 'Industrial',
+    techReq: 18,
+    cost: { food: 750, knowledge: 1500 },
+    researchTime: 45,
+    borderBonus: 4,
+    unitScale: 2.2,
+    unlocks: ['Oil', 'Oil Well', 'Refinery', 'Auto Plant (Tanks)', 'Airbase'],
+    accentColor: '#475569',
+  },
+  {
+    index: 6,
+    name: 'Modern',
+    techReq: 22,
+    cost: { knowledge: 2500, oil: 1000 },
+    researchTime: 50,
+    borderBonus: 5,
+    unitScale: 2.6,
+    unlocks: ['Missile Silo', 'Cruise/Nuke Strike', 'Modern Tanks'],
+    accentColor: '#2563eb',
+  },
+  {
+    index: 7,
+    name: 'Information',
+    techReq: 26,
+    cost: { knowledge: 3750, oil: 1500 },
+    researchTime: 55,
+    borderBonus: 6,
+    unitScale: 3.05,
+    unlocks: ['Future Tech (Repeatable Buffs)'],
+    accentColor: '#06b6d4',
+  },
+];
+
+export interface BuildingDef {
+  type: BuildingType;
+  name: string;
+  industrialName?: string;
+  category: 'civic' | 'military';
+  minAge: AgeIndex;
+  cost: PartialResourceBag;
+  maxHp: number;
+  size: number;
+  buildTime: number; // seconds at Standard pace
+  borderPush: number;
+  attack: number;
+  range: number; // tiles
+  attackRate: number; // seconds between shots
+  vision: number;
+  popBonus: number;
+  trains: UnitType[];
+  specialTechs: string[];
+  economic: boolean; // counts toward Caravan building bonus inside city radius
+  maxGarrison: number;
+  description: string;
+}
+
+export const BUILDINGS: Record<BuildingType, BuildingDef> = {
+  city: {
+    type: 'city',
+    name: 'City',
+    category: 'civic',
+    minAge: 0,
+    cost: { timber: 120, food: 60 },
+    maxHp: 900,
+    size: 2,
+    buildTime: 24,
+    borderPush: 5,
+    attack: 12,
+    range: 4.5,
+    attackRate: 1.6,
+    vision: 7,
+    popBonus: 12,
+    trains: ['citizen'],
+    specialTechs: [],
+    economic: false,
+    maxGarrison: 10,
+    description: 'Core settlement. Capital loss eliminates a nation. Max 5 Farms per City.',
+  },
+  farm: {
+    type: 'farm',
+    name: 'Farm',
+    category: 'civic',
+    minAge: 0,
+    cost: { timber: 40 },
+    maxHp: 220,
+    size: 1,
+    buildTime: 8,
+    borderPush: 1,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 3,
+    popBonus: 1,
+    trains: [],
+    specialTechs: [],
+    economic: true,
+    maxGarrison: 0,
+    description: 'Generates Food passively (+boosted by Granary). Max 5 per City.',
+  },
+  woodcutter: {
+    type: 'woodcutter',
+    name: "Woodcutter's Camp",
+    category: 'civic',
+    minAge: 0,
+    cost: { timber: 35 },
+    maxHp: 240,
+    size: 1,
+    buildTime: 8,
+    borderPush: 1,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 3,
+    popBonus: 0,
+    trains: [],
+    specialTechs: [],
+    economic: true,
+    maxGarrison: 0,
+    description: 'Timber drop-off & passive income near forests.',
+  },
+  mine: {
+    type: 'mine',
+    name: 'Mine',
+    category: 'civic',
+    minAge: 1,
+    cost: { timber: 60 },
+    maxHp: 280,
+    size: 1,
+    buildTime: 10,
+    borderPush: 1,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 3,
+    popBonus: 0,
+    trains: [],
+    specialTechs: [],
+    economic: true,
+    maxGarrison: 0,
+    description: 'Extracts Metal from mountains (Classical+).',
+  },
+  oil_well: {
+    type: 'oil_well',
+    name: 'Oil Well',
+    category: 'civic',
+    minAge: 5,
+    cost: { timber: 90, metal: 60 },
+    maxHp: 320,
+    size: 1,
+    buildTime: 12,
+    borderPush: 1,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 4,
+    popBonus: 0,
+    trains: [],
+    specialTechs: [],
+    economic: true,
+    maxGarrison: 0,
+    description: 'Pumps Oil from oil patches (Industrial+).',
+  },
+  granary: {
+    type: 'granary',
+    name: 'Granary',
+    category: 'civic',
+    minAge: 1,
+    cost: { timber: 75, food: 40 },
+    maxHp: 340,
+    size: 1,
+    buildTime: 12,
+    borderPush: 1,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 4,
+    popBonus: 2,
+    trains: [],
+    specialTechs: ['agronomics_1', 'agronomics_2', 'agronomics_3', 'healthcare_1', 'healthcare_2', 'healthcare_3'],
+    economic: true,
+    maxGarrison: 0,
+    description: '+20% Farm Food. Unlocks Agronomics & Healthcare.',
+  },
+  lumber_mill: {
+    type: 'lumber_mill',
+    name: 'Lumber Mill',
+    category: 'civic',
+    minAge: 2,
+    cost: { timber: 80, metal: 40 },
+    maxHp: 340,
+    size: 1,
+    buildTime: 12,
+    borderPush: 1,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 3,
+    popBonus: 0,
+    trains: [],
+    specialTechs: ['sawmill_1', 'sawmill_2', 'construction_1', 'construction_2'],
+    economic: true,
+    maxGarrison: 0,
+    description: '+25% Timber yield. Unlocks Construction HP upgrades.',
+  },
+  smelter: {
+    type: 'smelter',
+    name: 'Smelter',
+    category: 'civic',
+    minAge: 2,
+    cost: { timber: 85, metal: 45 },
+    maxHp: 360,
+    size: 1,
+    buildTime: 12,
+    borderPush: 1,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 3,
+    popBonus: 0,
+    trains: [],
+    specialTechs: ['forging_1', 'forging_2', 'supply_1', 'supply_2'],
+    economic: true,
+    maxGarrison: 0,
+    description: '+25% Metal yield. Unlocks Forging & Supply upgrades.',
+  },
+  refinery: {
+    type: 'refinery',
+    name: 'Refinery',
+    category: 'civic',
+    minAge: 5,
+    cost: { timber: 110, metal: 90, wealth: 60 },
+    maxHp: 420,
+    size: 1,
+    buildTime: 14,
+    borderPush: 1,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 4,
+    popBonus: 0,
+    trains: [],
+    specialTechs: ['cracking_1', 'cracking_2'],
+    economic: true,
+    maxGarrison: 0,
+    description: '+33% Oil output (stacks per Refinery).',
+  },
+  temple: {
+    type: 'temple',
+    name: 'Temple',
+    category: 'civic',
+    minAge: 0,
+    cost: { timber: 90, wealth: 40 },
+    maxHp: 380,
+    size: 1,
+    buildTime: 14,
+    borderPush: 2,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 5,
+    popBonus: 0,
+    trains: [],
+    specialTechs: ['religion_1', 'religion_2', 'religion_3', 'taxation_1', 'taxation_2', 'taxation_3', 'taxation_4'],
+    economic: true,
+    maxGarrison: 0,
+    description: '+2 border push, +25% City HP, +1 City range. Religion & Taxation.',
+  },
+  market: {
+    type: 'market',
+    name: 'Market',
+    category: 'civic',
+    minAge: 0,
+    cost: { timber: 75 },
+    maxHp: 320,
+    size: 1,
+    buildTime: 10,
+    borderPush: 1,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 4,
+    popBonus: 0,
+    trains: ['caravan'],
+    specialTechs: [],
+    economic: true,
+    maxGarrison: 0,
+    description: '+10 Wealth/30s. Trains Caravans & unlocks resource trading.',
+  },
+  library: {
+    type: 'library',
+    name: 'Library',
+    category: 'civic',
+    minAge: 0,
+    cost: { timber: 80 },
+    maxHp: 360,
+    size: 1,
+    buildTime: 12,
+    borderPush: 2,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 4,
+    popBonus: 0,
+    trains: [],
+    specialTechs: [],
+    economic: true,
+    maxGarrison: 0,
+    description: 'Researches Age-Up & 4 tech tracks (Military/Civic/Commerce/Science).',
+  },
+  university: {
+    type: 'university',
+    name: 'University',
+    category: 'civic',
+    minAge: 1,
+    cost: { timber: 110, wealth: 50 },
+    maxHp: 420,
+    size: 1,
+    buildTime: 14,
+    borderPush: 2,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 4,
+    popBonus: 0,
+    trains: ['scholar'],
+    specialTechs: [],
+    economic: true,
+    maxGarrison: 0,
+    description: '+10 Knowledge/30s + up to 7 Scholars per University.',
+  },
+  barracks: {
+    type: 'barracks',
+    name: 'Barracks',
+    category: 'military',
+    minAge: 0,
+    cost: { timber: 80 },
+    maxHp: 420,
+    size: 1,
+    buildTime: 11,
+    borderPush: 1,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 4,
+    popBonus: 2,
+    trains: ['scout', 'light_infantry', 'heavy_infantry', 'ranged'],
+    specialTechs: [],
+    economic: false,
+    maxGarrison: 0,
+    description: 'Trains Scouts, Infantry, and Ranged units.',
+  },
+  stable: {
+    type: 'stable',
+    name: 'Stable',
+    industrialName: 'Auto Plant',
+    category: 'military',
+    minAge: 1,
+    cost: { timber: 95, metal: 30 },
+    maxHp: 440,
+    size: 1,
+    buildTime: 12,
+    borderPush: 1,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 4,
+    popBonus: 2,
+    trains: ['cavalry'],
+    specialTechs: [],
+    economic: false,
+    maxGarrison: 0,
+    description: 'Trains Cavalry (upgrades to Armored Cars & Tanks in Industrial+).',
+  },
+  siege_factory: {
+    type: 'siege_factory',
+    name: 'Siege Factory',
+    category: 'military',
+    minAge: 1,
+    cost: { timber: 110, metal: 60 },
+    maxHp: 460,
+    size: 1,
+    buildTime: 14,
+    borderPush: 1,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 4,
+    popBonus: 2,
+    trains: ['siege', 'supply_wagon'],
+    specialTechs: [],
+    economic: false,
+    maxGarrison: 0,
+    description: 'Builds Artillery/Siege & Supply Wagons (prevents attrition).',
+  },
+  tower: {
+    type: 'tower',
+    name: 'Tower',
+    category: 'military',
+    minAge: 0,
+    cost: { timber: 55, wealth: 15 },
+    maxHp: 480,
+    size: 1,
+    buildTime: 10,
+    borderPush: 2,
+    attack: 14,
+    range: 4.5,
+    attackRate: 1.35,
+    vision: 6,
+    popBonus: 0,
+    trains: [],
+    specialTechs: ['attrition_1', 'attrition_2'],
+    economic: false,
+    maxGarrison: 0,
+    description: 'Defensive tower. Upgrades enemy territory Attrition damage.',
+  },
+  fort: {
+    type: 'fort',
+    name: 'Fort',
+    category: 'military',
+    minAge: 1,
+    cost: { timber: 130, metal: 80 },
+    maxHp: 1150,
+    size: 2,
+    buildTime: 18,
+    borderPush: 3,
+    attack: 22,
+    range: 5.5,
+    attackRate: 1.25,
+    vision: 7,
+    popBonus: 4,
+    trains: [],
+    specialTechs: [],
+    economic: false,
+    maxGarrison: 8,
+    description: 'Heavy garrisonable stronghold protecting borders & chokepoints.',
+  },
+  airbase: {
+    type: 'airbase',
+    name: 'Airbase',
+    category: 'military',
+    minAge: 5,
+    cost: { timber: 140, metal: 120, oil: 80 },
+    maxHp: 560,
+    size: 2,
+    buildTime: 18,
+    borderPush: 2,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 8,
+    popBonus: 2,
+    trains: ['fighter', 'bomber'],
+    specialTechs: [],
+    economic: false,
+    maxGarrison: 4,
+    description: 'Builds Fighters & Bombers for rapid point-to-point air strikes.',
+  },
+  missile_silo: {
+    type: 'missile_silo',
+    name: 'Missile Silo',
+    category: 'military',
+    minAge: 6,
+    cost: { metal: 220, oil: 180, wealth: 200 },
+    maxHp: 680,
+    size: 1,
+    buildTime: 22,
+    borderPush: 2,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 7,
+    popBonus: 0,
+    trains: [],
+    specialTechs: [],
+    economic: false,
+    maxGarrison: 0,
+    description: 'Launches Cruise (200W/100O) or Nuclear (400W/300O/200M) tactical strikes.',
+  },
+  wonder: {
+    type: 'wonder',
+    name: 'Grand Wonder',
+    category: 'civic',
+    minAge: 3,
+    cost: { timber: 280, metal: 220, wealth: 260, knowledge: 180 },
+    maxHp: 1600,
+    size: 2,
+    buildTime: 35,
+    borderPush: 4,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 7,
+    popBonus: 6,
+    trains: [],
+    specialTechs: [],
+    economic: true,
+    maxGarrison: 0,
+    description: 'Hold for 120s to achieve a Wonder Victory (when enabled).',
+  },
+};
+
+export interface UnitDef {
+  type: UnitType;
+  name: string;
+  ageNames?: Partial<Record<AgeIndex, string>>;
+  minAge: AgeIndex;
+  cost: PartialResourceBag;
+  maxHp: number;
+  attack: number;
+  range: number; // tiles
+  attackRate: number; // seconds
+  speed: number; // tiles per second
+  vision: number;
+  trainTime: number; // seconds at Standard
+  popCost: number;
+  counters: Partial<Record<UnitType | 'building', number>>; // damage multipliers
+  isCombat: boolean;
+  isFlying?: boolean;
+  splashRadius?: number;
+  description: string;
+}
+
+export const UNITS: Record<UnitType, UnitDef> = {
+  citizen: {
+    type: 'citizen',
+    name: 'Citizen',
+    minAge: 0,
+    cost: { food: 35 },
+    maxHp: 55,
+    attack: 3,
+    range: 0.7,
+    attackRate: 1.5,
+    speed: 1.85,
+    vision: 4,
+    trainTime: 6,
+    popCost: 1,
+    counters: {},
+    isCombat: false,
+    description: 'Gathers resources, constructs & repairs buildings.',
+  },
+  caravan: {
+    type: 'caravan',
+    name: 'Caravan',
+    minAge: 0,
+    cost: { food: 10, timber: 30 }, // base, ramps +10F/+5T per built caravan
+    maxHp: 90,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    speed: 1.65,
+    vision: 3.5,
+    trainTime: 8,
+    popCost: 1,
+    counters: {},
+    isCombat: false,
+    description: 'Loops between cities generating Wealth & painting roads. Plunder: 50W.',
+  },
+  scholar: {
+    type: 'scholar',
+    name: 'Scholar',
+    minAge: 1,
+    cost: { food: 40, wealth: 30 },
+    maxHp: 45,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    speed: 1.5,
+    vision: 4,
+    trainTime: 9,
+    popCost: 1,
+    counters: {},
+    isCombat: false,
+    description: 'Boosts University Knowledge generation (up to 7 per University).',
+  },
+  scout: {
+    type: 'scout',
+    name: 'Scout',
+    minAge: 0,
+    cost: { food: 25, timber: 10 },
+    maxHp: 60,
+    attack: 4,
+    range: 0.7,
+    attackRate: 1.2,
+    speed: 3.0,
+    vision: 8,
+    trainTime: 5,
+    popCost: 1,
+    counters: {},
+    isCombat: true,
+    description: 'Fast explorer with wide sight range.',
+  },
+  light_infantry: {
+    type: 'light_infantry',
+    name: 'Light Infantry',
+    ageNames: { 0: 'Slinger/Club', 1: 'Hoplite', 2: 'Swordsman', 3: 'Musketeer', 4: 'Line Infantry', 5: 'Rifleman', 6: 'Infantry', 7: 'Cyber Guard' },
+    minAge: 0,
+    cost: { food: 45, timber: 20 },
+    maxHp: 110,
+    attack: 12,
+    range: 0.85,
+    attackRate: 1.1,
+    speed: 2.05,
+    vision: 5,
+    trainTime: 7,
+    popCost: 1,
+    counters: { heavy_infantry: 1.4, ranged: 1.25 },
+    isCombat: true,
+    description: 'Versatile frontline. Beats Heavy Infantry & Ranged early.',
+  },
+  heavy_infantry: {
+    type: 'heavy_infantry',
+    name: 'Heavy Infantry',
+    ageNames: { 0: 'Spearman', 1: 'Phalanx', 2: 'Halberdier', 3: 'Pikeman', 4: 'Guard Pike', 5: 'AT Trooper', 6: 'Missile Squad', 7: 'Rail Trooper' },
+    minAge: 0,
+    cost: { food: 50, metal: 20, timber: 15 },
+    maxHp: 145,
+    attack: 13,
+    range: 0.9,
+    attackRate: 1.2,
+    speed: 1.78,
+    vision: 4.5,
+    trainTime: 8,
+    popCost: 1,
+    counters: { cavalry: 1.9 },
+    isCombat: true,
+    description: 'Armored anti-Cavalry specialist.',
+  },
+  ranged: {
+    type: 'ranged',
+    name: 'Ranged Foot',
+    ageNames: { 0: 'Archer', 1: 'Composite Bow', 2: 'Crossbow', 3: 'Arquebus', 4: 'Sharpshooter', 5: 'Machine Gun', 6: 'Spec Ops', 7: 'Pulse Rifle' },
+    minAge: 0,
+    cost: { food: 35, timber: 35 },
+    maxHp: 82,
+    attack: 13,
+    range: 4.1,
+    attackRate: 1.25,
+    speed: 1.95,
+    vision: 6,
+    trainTime: 7,
+    popCost: 1,
+    counters: { light_infantry: 1.35, heavy_infantry: 1.2 },
+    isCombat: true,
+    description: 'Ranged skirmisher. Strong against infantry in formation.',
+  },
+  cavalry: {
+    type: 'cavalry',
+    name: 'Cavalry',
+    ageNames: { 1: 'Light Cavalry', 2: 'Knight', 3: 'Cuirassier', 4: 'Dragoon', 5: 'Tank', 6: 'Main Battle Tank', 7: 'Hover Tank' },
+    minAge: 1,
+    cost: { food: 65, metal: 40 },
+    maxHp: 185,
+    attack: 18,
+    range: 0.95,
+    attackRate: 1.15,
+    speed: 2.75,
+    vision: 5.5,
+    trainTime: 10,
+    popCost: 2,
+    counters: { ranged: 1.7, siege: 1.8, caravan: 1.8 },
+    isCombat: true,
+    description: 'Fast flanker; becomes Tank in Industrial Age. Raids ranged & siege.',
+  },
+  siege: {
+    type: 'siege',
+    name: 'Artillery',
+    ageNames: { 1: 'Catapult', 2: 'Trebuchet', 3: 'Cannon', 4: 'Field Gun', 5: 'Howitzer', 6: 'Rocket Art.', 7: 'Ion Cannon' },
+    minAge: 1,
+    cost: { timber: 75, metal: 65 },
+    maxHp: 120,
+    attack: 34,
+    range: 5.6,
+    attackRate: 2.5,
+    speed: 1.25,
+    vision: 6.5,
+    trainTime: 13,
+    popCost: 2,
+    counters: { building: 2.8 },
+    isCombat: true,
+    splashRadius: 1.1,
+    description: 'Long-range building & fortification breaker.',
+  },
+  supply_wagon: {
+    type: 'supply_wagon',
+    name: 'Supply Wagon',
+    ageNames: { 2: 'Supply Wagon', 5: 'Supply Truck', 6: 'Logistics Van' },
+    minAge: 2,
+    cost: { timber: 65, food: 40 },
+    maxHp: 130,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    speed: 1.7,
+    vision: 5,
+    trainTime: 10,
+    popCost: 1,
+    counters: {},
+    isCombat: false,
+    description: 'Negates enemy territory attrition within a 4.5-tile radius.',
+  },
+  fighter: {
+    type: 'fighter',
+    name: 'Fighter',
+    ageNames: { 5: 'Biplane', 6: 'Jet Fighter', 7: 'Stealth Jet' },
+    minAge: 5,
+    cost: { metal: 90, oil: 70 },
+    maxHp: 150,
+    attack: 38,
+    range: 2.5,
+    attackRate: 1.0,
+    speed: 5.2,
+    vision: 9,
+    trainTime: 12,
+    popCost: 2,
+    counters: { fighter: 1.8, bomber: 2.0 },
+    isCombat: true,
+    isFlying: true,
+    description: 'Fast air superiority strike aircraft.',
+  },
+  bomber: {
+    type: 'bomber',
+    name: 'Bomber',
+    ageNames: { 5: 'Bomber', 6: 'Heavy Bomber', 7: 'Orbital Wing' },
+    minAge: 5,
+    cost: { metal: 120, oil: 100 },
+    maxHp: 185,
+    attack: 72,
+    range: 1.8,
+    attackRate: 1.0,
+    speed: 3.9,
+    vision: 8,
+    trainTime: 15,
+    popCost: 2,
+    counters: { building: 2.2 },
+    isCombat: true,
+    isFlying: true,
+    splashRadius: 1.6,
+    description: 'Heavy air strike against enemy buildings and massed troops.',
+  },
+};
+
+export interface LibraryTechDef {
+  track: Exclude<LibraryTrack, 'age'>;
+  name: string;
+  description: string;
+  levels: {
+    level: number;
+    name: string;
+    cost: PartialResourceBag;
+    duration: number;
+    summary: string;
+  }[];
+}
+
+export const LIBRARY_TRACKS: Record<Exclude<LibraryTrack, 'age'>, LibraryTechDef> = {
+  military: {
+    track: 'military',
+    name: 'Military',
+    description: 'Increases pop cap, combat damage & unit armor.',
+    levels: [
+      { level: 1, name: 'Tactics', cost: { food: 60, timber: 40 }, duration: 12, summary: '+8 Pop cap, +8% attack' },
+      { level: 2, name: 'Drills', cost: { food: 90, metal: 50 }, duration: 15, summary: '+8 Pop cap, +10% attack' },
+      { level: 3, name: 'Conscription', cost: { food: 130, metal: 80 }, duration: 18, summary: '+10 Pop cap, +10% HP' },
+      { level: 4, name: 'Standing Army', cost: { food: 180, knowledge: 100 }, duration: 20, summary: '+10 Pop cap, +12% attack' },
+      { level: 5, name: 'Total War', cost: { metal: 180, knowledge: 180 }, duration: 24, summary: '+12 Pop cap, +12% HP' },
+      { level: 6, name: 'Blitz Doctrine', cost: { oil: 160, knowledge: 260 }, duration: 28, summary: '+12 Pop cap, +15% attack' },
+      { level: 7, name: 'Global Command', cost: { oil: 260, knowledge: 380 }, duration: 32, summary: '+16 Pop cap, +15% HP & atk' },
+    ],
+  },
+  civic: {
+    track: 'civic',
+    name: 'Civic',
+    description: 'Expands borders, city cap, and building durability.',
+    levels: [
+      { level: 1, name: 'City State', cost: { food: 50, timber: 50 }, duration: 12, summary: '+1 Border push, +10% bldg HP' },
+      { level: 2, name: 'Empire', cost: { food: 80, timber: 90 }, duration: 15, summary: '+1 Border push, +10% bldg HP' },
+      { level: 3, name: 'Feudalism', cost: { timber: 120, knowledge: 90 }, duration: 18, summary: '+1 Border push, +15% bldg HP' },
+      { level: 4, name: 'Nationhood', cost: { timber: 160, knowledge: 150 }, duration: 20, summary: '+2 Border push, +10% city rate' },
+      { level: 5, name: 'Constitution', cost: { wealth: 200, knowledge: 200 }, duration: 24, summary: '+2 Border push, +15% bldg HP' },
+      { level: 6, name: 'Federalism', cost: { wealth: 300, knowledge: 280 }, duration: 28, summary: '+2 Border push, +15% city rate' },
+      { level: 7, name: 'Utopia', cost: { wealth: 400, knowledge: 400 }, duration: 32, summary: '+3 Border push, +20% bldg HP' },
+    ],
+  },
+  commerce: {
+    track: 'commerce',
+    name: 'Commerce',
+    description: 'Increases Caravan cap, trade income, and gather speed.',
+    levels: [
+      { level: 1, name: 'Barter', cost: { food: 50, wealth: 30 }, duration: 12, summary: '+1 Caravan cap, +10% gather' },
+      { level: 2, name: 'Coinage', cost: { timber: 80, wealth: 60 }, duration: 15, summary: '+1 Caravan cap, +15% trade' },
+      { level: 3, name: 'Trade Routes', cost: { wealth: 110, knowledge: 80 }, duration: 18, summary: '+1 Caravan cap, allied routes' },
+      { level: 4, name: 'Mercantilism', cost: { wealth: 160, knowledge: 140 }, duration: 20, summary: '+1 Caravan cap, +15% gather' },
+      { level: 5, name: 'Banking', cost: { wealth: 230, knowledge: 200 }, duration: 24, summary: '+1 Caravan cap, +20% trade' },
+      { level: 6, name: 'Global Trade', cost: { wealth: 320, knowledge: 290 }, duration: 28, summary: '+1 Caravan cap, +20% gather' },
+      { level: 7, name: 'Free Markets', cost: { wealth: 450, knowledge: 420 }, duration: 32, summary: '+1 Caravan cap, +25% trade' },
+    ],
+  },
+  science: {
+    track: 'science',
+    name: 'Science',
+    description: 'Accelerates research, Knowledge gain, and vision.',
+    levels: [
+      { level: 1, name: 'Writing', cost: { food: 60, timber: 40 }, duration: 12, summary: '+15% Knowledge, +10% research' },
+      { level: 2, name: 'Mathematics', cost: { food: 90, knowledge: 70 }, duration: 15, summary: '+15% Knowledge, +1 LOS' },
+      { level: 3, name: 'Chemistry', cost: { metal: 100, knowledge: 120 }, duration: 18, summary: '+20% Knowledge, +10% research' },
+      { level: 4, name: 'Physics', cost: { metal: 140, knowledge: 180 }, duration: 20, summary: '+20% Knowledge, +10% range' },
+      { level: 5, name: 'Electricity', cost: { oil: 120, knowledge: 240 }, duration: 24, summary: '+25% Knowledge, +15% research' },
+      { level: 6, name: 'Computing', cost: { oil: 200, knowledge: 340 }, duration: 28, summary: '+25% Knowledge, +15% research' },
+      { level: 7, name: 'Quantum Net', cost: { oil: 300, knowledge: 460 }, duration: 32, summary: '+35% Knowledge, +20% research' },
+    ],
+  },
+};
+
+export interface SpecialTechDef {
+  id: string;
+  building: BuildingType;
+  name: string;
+  cost: PartialResourceBag;
+  duration: number;
+  requires?: string;
+  minAge: AgeIndex;
+  summary: string;
+}
+
+export const SPECIAL_TECHS: Record<string, SpecialTechDef> = {
+  // Granary
+  agronomics_1: { id: 'agronomics_1', building: 'granary', name: 'Crop Rotation', cost: { food: 60, timber: 40 }, duration: 12, minAge: 1, summary: '+25% Farm Food' },
+  agronomics_2: { id: 'agronomics_2', building: 'granary', name: 'Irrigation', cost: { food: 110, wealth: 60 }, duration: 15, requires: 'agronomics_1', minAge: 2, summary: '+35% Farm Food' },
+  agronomics_3: { id: 'agronomics_3', building: 'granary', name: 'Agri-Science', cost: { knowledge: 160, oil: 80 }, duration: 18, requires: 'agronomics_2', minAge: 5, summary: '+50% Farm Food' },
+  healthcare_1: { id: 'healthcare_1', building: 'granary', name: 'Herbalism', cost: { food: 60, wealth: 40 }, duration: 12, minAge: 1, summary: '+15% train, +1 LOS, faster heal' },
+  healthcare_2: { id: 'healthcare_2', building: 'granary', name: 'Medicine', cost: { knowledge: 120, wealth: 80 }, duration: 16, requires: 'healthcare_1', minAge: 3, summary: '+20% train, +1 LOS, faster heal' },
+  healthcare_3: { id: 'healthcare_3', building: 'granary', name: 'Antibiotics', cost: { knowledge: 220, oil: 100 }, duration: 20, requires: 'healthcare_2', minAge: 5, summary: '+25% train, +2 LOS, rapid heal' },
+  // Temple
+  religion_1: { id: 'religion_1', building: 'temple', name: 'Monotheism', cost: { wealth: 70, food: 50 }, duration: 14, minAge: 0, summary: '+2 border, +1 City range, +40% City HP' },
+  religion_2: { id: 'religion_2', building: 'temple', name: 'Reformation', cost: { wealth: 140, knowledge: 110 }, duration: 18, requires: 'religion_1', minAge: 2, summary: '+3 border, +1 City range, +40% City HP' },
+  religion_3: { id: 'religion_3', building: 'temple', name: 'World Faith', cost: { wealth: 240, knowledge: 200 }, duration: 22, requires: 'religion_2', minAge: 4, summary: '+4 border, +2 City range, +45% City HP' },
+  taxation_1: { id: 'taxation_1', building: 'temple', name: 'Tithes (50%)', cost: { timber: 50, food: 40 }, duration: 10, minAge: 0, summary: '50% Wealth from territory %' },
+  taxation_2: { id: 'taxation_2', building: 'temple', name: 'Taxation (100%)', cost: { wealth: 90, knowledge: 60 }, duration: 14, requires: 'taxation_1', minAge: 1, summary: '100% Wealth from territory %' },
+  taxation_3: { id: 'taxation_3', building: 'temple', name: 'Imperial Tax (200%)', cost: { wealth: 180, knowledge: 140 }, duration: 18, requires: 'taxation_2', minAge: 3, summary: '200% Wealth from territory %' },
+  taxation_4: { id: 'taxation_4', building: 'temple', name: 'Global Treasury (300%)', cost: { wealth: 320, knowledge: 260 }, duration: 22, requires: 'taxation_3', minAge: 5, summary: '300% Wealth from territory %' },
+  // Lumber Mill
+  sawmill_1: { id: 'sawmill_1', building: 'lumber_mill', name: 'Water Saw', cost: { timber: 80, metal: 40 }, duration: 12, minAge: 2, summary: '+25% Timber income' },
+  sawmill_2: { id: 'sawmill_2', building: 'lumber_mill', name: 'Steam Mill', cost: { metal: 120, oil: 60 }, duration: 16, requires: 'sawmill_1', minAge: 5, summary: '+35% Timber income' },
+  construction_1: { id: 'construction_1', building: 'lumber_mill', name: 'Masonry', cost: { timber: 90, metal: 50 }, duration: 14, minAge: 2, summary: '+25% Building HP' },
+  construction_2: { id: 'construction_2', building: 'lumber_mill', name: 'Reinforced Steel', cost: { metal: 160, oil: 80 }, duration: 18, requires: 'construction_1', minAge: 5, summary: '+35% Building HP' },
+  // Smelter
+  forging_1: { id: 'forging_1', building: 'smelter', name: 'Blast Furnace', cost: { timber: 80, metal: 60 }, duration: 12, minAge: 2, summary: '+25% Metal income' },
+  forging_2: { id: 'forging_2', building: 'smelter', name: 'Bessemer Process', cost: { metal: 140, oil: 80 }, duration: 16, requires: 'forging_1', minAge: 5, summary: '+35% Metal income' },
+  supply_1: { id: 'supply_1', building: 'smelter', name: 'Field Rations', cost: { food: 100, metal: 60 }, duration: 14, minAge: 2, summary: '+35% Supply Wagon radius' },
+  supply_2: { id: 'supply_2', building: 'smelter', name: 'Air Logistics', cost: { oil: 120, knowledge: 140 }, duration: 18, requires: 'supply_1', minAge: 5, summary: '-50% attrition taken' },
+  // Refinery
+  cracking_1: { id: 'cracking_1', building: 'refinery', name: 'Thermal Cracking', cost: { metal: 130, oil: 100 }, duration: 15, minAge: 5, summary: '+30% Oil output' },
+  cracking_2: { id: 'cracking_2', building: 'refinery', name: 'Catalytic Flow', cost: { oil: 180, knowledge: 180 }, duration: 18, requires: 'cracking_1', minAge: 6, summary: '+40% Oil output' },
+  // Tower
+  attrition_1: { id: 'attrition_1', building: 'tower', name: 'Scorched Earth', cost: { timber: 70, wealth: 50 }, duration: 12, minAge: 0, summary: '+50% enemy attrition dmg' },
+  attrition_2: { id: 'attrition_2', building: 'tower', name: 'Total Defense', cost: { metal: 120, knowledge: 120 }, duration: 16, requires: 'attrition_1', minAge: 3, summary: '+100% enemy attrition dmg' },
+};
+
+export const FUTURE_TECH_COST: PartialResourceBag = { knowledge: 600, oil: 250, wealth: 300 };
+export const CRUISE_MISSILE_COST: PartialResourceBag = { wealth: 200, oil: 100, metal: 80 };
+export const NUKE_MISSILE_COST: PartialResourceBag = { wealth: 400, oil: 300, metal: 200 };
+
+export const BASE_MARKET_PRICES: Record<TradeResourceId, { buy: number; sell: number }> = {
+  food: { buy: 100, sell: 65 },
+  timber: { buy: 105, sell: 68 },
+  metal: { buy: 135, sell: 88 },
+  oil: { buy: 175, sell: 115 },
+};
+
+export const STARTING_RESOURCES: Record<ResourceId, number> = {
+  food: 180,
+  timber: 180,
+  metal: 50,
+  oil: 0,
+  wealth: 100,
+  knowledge: 40,
+};
+
+export function getCaravanCost(caravansBuilt: number): PartialResourceBag {
+  return {
+    food: 10 + caravansBuilt * 10,
+    timber: 30 + caravansBuilt * 5,
+  };
+}
+
+export function getDistanceMultiplier(distTiles: number): number {
+  if (distTiles < 8) return 1.0;
+  if (distTiles < 14) return 1.3;
+  if (distTiles < 20) return 1.6;
+  if (distTiles < 26) return 1.8;
+  return 2.0;
+}
+
+// ===== Deterministic 36x24 Maps =====
+function idx(x: number, y: number): number {
+  return y * MAP_WIDTH + x;
+}
+
+function setTile(tiles: TerrainType[], x: number, y: number, t: TerrainType) {
+  if (x >= 0 && x < MAP_WIDTH && y >= 0 && y < MAP_HEIGHT) {
+    tiles[idx(x, y)] = t;
+  }
+}
+
+export function generateMap(mapId: MapId): MapData {
+  const tiles: TerrainType[] = new Array(MAP_WIDTH * MAP_HEIGHT).fill('grass');
+  const nodes: MapTileNode[] = [];
+
+  const placeNode = (x: number, y: number, type: 'forest' | 'mountain' | 'oil_patch', richness = 1000) => {
+    if (x < 0 || x >= MAP_WIDTH || y < 0 || y >= MAP_HEIGHT) return;
+    if (tiles[idx(x, y)] === 'water' || tiles[idx(x, y)] === 'bridge') return;
+    tiles[idx(x, y)] = type;
+    nodes.push({ x, y, type, richness });
+  };
+
+  if (mapId === 'river_crossing') {
+    // Winding vertical river around x=17..18 with 2 stone bridges at y=6 and y=17
+    for (let y = 0; y < MAP_HEIGHT; y++) {
+      const wave = Math.round(Math.sin(y * 0.34) * 1.4);
+      const rx = 17 + wave;
+      setTile(tiles, rx, y, 'water');
+      setTile(tiles, rx + 1, y, 'water');
+      if (y === 6 || y === 7 || y === 16 || y === 17) {
+        setTile(tiles, rx, y, 'bridge');
+        setTile(tiles, rx + 1, y, 'bridge');
+      }
+    }
+
+    // Contested central mountain & plateau near center (15..16, 11..12) and (19..20, 11..12)
+    placeNode(15, 11, 'mountain', 2200);
+    placeNode(20, 12, 'mountain', 2200);
+    setTile(tiles, 14, 11, 'plateau');
+    setTile(tiles, 21, 12, 'plateau');
+
+    // Symmetric spawns (Left top/bottom, Right top/bottom)
+    const spawns: Vec2[] = [
+      { x: 4, y: 4 },
+      { x: 30, y: 18 },
+      { x: 4, y: 18 },
+      { x: 30, y: 4 },
+    ];
+
+    // Symmetric resource clusters near each quadrant
+    const leftTopForest: Vec2[] = [
+      { x: 1, y: 1 }, { x: 2, y: 1 }, { x: 1, y: 2 }, { x: 8, y: 2 }, { x: 9, y: 2 }, { x: 9, y: 3 },
+      { x: 11, y: 8 }, { x: 12, y: 8 }, { x: 11, y: 9 },
+    ];
+    const leftTopMtn: Vec2[] = [
+      { x: 1, y: 7 }, { x: 2, y: 8 }, { x: 12, y: 3 },
+    ];
+    const leftTopOil: Vec2[] = [
+      { x: 8, y: 9 }, { x: 13, y: 1 },
+    ];
+
+    const addMirrored = (pts: Vec2[], type: 'forest' | 'mountain' | 'oil_patch', richness = 1200) => {
+      for (const p of pts) {
+        const mirrors: Vec2[] = [
+          { x: p.x, y: p.y },
+          { x: MAP_WIDTH - 1 - p.x, y: p.y },
+          { x: p.x, y: MAP_HEIGHT - 1 - p.y },
+          { x: MAP_WIDTH - 1 - p.x, y: MAP_HEIGHT - 1 - p.y },
+        ];
+        for (const m of mirrors) {
+          placeNode(m.x, m.y, type, richness);
+        }
+      }
+    };
+
+    addMirrored(leftTopForest, 'forest', 1200);
+    addMirrored(leftTopMtn, 'mountain', 1400);
+    addMirrored(leftTopOil, 'oil_patch', 1600);
+
+    return {
+      id: 'river_crossing',
+      name: 'River Crossing',
+      description: 'Winding blue river with 2 stone bridge chokepoints and contested central ore.',
+      width: MAP_WIDTH,
+      height: MAP_HEIGHT,
+      tiles,
+      spawns,
+      nodes,
+    };
+  }
+
+  // open_plains
+  const spawns: Vec2[] = [
+    { x: 4, y: 4 },
+    { x: 30, y: 18 },
+    { x: 30, y: 4 },
+    { x: 4, y: 18 },
+  ];
+
+  // Central high-yield resource plateau
+  for (let y = 9; y <= 14; y++) {
+    for (let x = 14; x <= 21; x++) {
+      setTile(tiles, x, y, 'plateau');
+    }
+  }
+  placeNode(17, 11, 'mountain', 2500);
+  placeNode(18, 12, 'mountain', 2500);
+  placeNode(16, 12, 'oil_patch', 2500);
+  placeNode(19, 11, 'oil_patch', 2500);
+  placeNode(15, 10, 'forest', 1800);
+  placeNode(20, 13, 'forest', 1800);
+
+  // Corner symmetric clusters
+  const qForest: Vec2[] = [
+    { x: 1, y: 1 }, { x: 2, y: 1 }, { x: 1, y: 2 },
+    { x: 9, y: 2 }, { x: 10, y: 2 }, { x: 10, y: 3 },
+    { x: 2, y: 9 }, { x: 3, y: 9 },
+  ];
+  const qMtn: Vec2[] = [
+    { x: 1, y: 6 }, { x: 7, y: 7 }, { x: 12, y: 4 },
+  ];
+  const qOil: Vec2[] = [
+    { x: 9, y: 8 }, { x: 13, y: 2 },
+  ];
+
+  const addMirrored = (pts: Vec2[], type: 'forest' | 'mountain' | 'oil_patch', richness = 1200) => {
+    for (const p of pts) {
+      const mirrors: Vec2[] = [
+        { x: p.x, y: p.y },
+        { x: MAP_WIDTH - 1 - p.x, y: p.y },
+        { x: p.x, y: MAP_HEIGHT - 1 - p.y },
+        { x: MAP_WIDTH - 1 - p.x, y: MAP_HEIGHT - 1 - p.y },
+      ];
+      for (const m of mirrors) {
+        placeNode(m.x, m.y, type, richness);
+      }
+    }
+  };
+
+  addMirrored(qForest, 'forest', 1200);
+  addMirrored(qMtn, 'mountain', 1400);
+  addMirrored(qOil, 'oil_patch', 1600);
+
+  return {
+    id: 'open_plains',
+    name: 'Open Plains',
+    description: 'Rolling grasslands, 4 symmetric corner spawns, and a rich central plateau.',
+    width: MAP_WIDTH,
+    height: MAP_HEIGHT,
+    tiles,
+    spawns,
+    nodes,
+  };
+}
+
+export const MAP_LIST: { id: MapId; name: string; description: string }[] = [
+  {
+    id: 'river_crossing',
+    name: 'River Crossing',
+    description: 'Winding blue river with 2 bridge chokepoints & central ore.',
+  },
+  {
+    id: 'open_plains',
+    name: 'Open Plains',
+    description: 'Rolling grassland with 4 corner spawns & high-yield center.',
+  },
+];
+
+export function canAfford(bag: Record<ResourceId, number>, cost: PartialResourceBag): boolean {
+  for (const k of RESOURCE_IDS) {
+    const need = cost[k] ?? 0;
+    if ((bag[k] ?? 0) < need) return false;
+  }
+  return true;
+}
+
+export function getScaledAgeCost(
+  targetAge: AgeIndex,
+  maxRivalAge: AgeIndex,
+): PartialResourceBag {
+  const base = AGES[targetAge].cost;
+  const currentAge = targetAge - 1;
+  const catchUp = maxRivalAge - currentAge >= 2;
+  if (!catchUp) return { ...base };
+  const result: PartialResourceBag = {};
+  for (const [k, v] of Object.entries(base)) {
+    if (v === undefined) continue;
+    const key = k as ResourceId;
+    result[key] = Math.round(v * (key === 'knowledge' ? 0.6 : 0.8));
+  }
+  return result;
+}

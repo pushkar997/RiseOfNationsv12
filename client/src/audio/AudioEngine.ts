@@ -1,0 +1,515 @@
+import type { NationId } from '../../../shared/types';
+import { NATIONS } from '../../../shared/gameData';
+import type { MusicMood } from './musicLoader';
+
+export type SfxEvent =
+  | 'ui_click'
+  | 'unit_select'
+  | 'move_order'
+  | 'attack_order'
+  | 'build_start'
+  | 'build_complete'
+  | 'caravan_income'
+  | 'tech_complete'
+  | 'age_up'
+  | 'melee_hit'
+  | 'arrow_shot'
+  | 'musket_shot'
+  | 'cannon_boom'
+  | 'building_destroy'
+  | 'city_alarm'
+  | 'missile_launch';
+
+const STORAGE_KEY = 'eod_audio_settings_v1';
+
+export interface AudioSettingsState {
+  muted: boolean;
+  musicVolume: number; // 0..1
+  sfxVolume: number;   // 0..1
+}
+
+function loadSettings(): AudioSettingsState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<AudioSettingsState>;
+      return {
+        muted: Boolean(p.muted),
+        musicVolume: typeof p.musicVolume === 'number' ? Math.max(0, Math.min(1, p.musicVolume)) : 0.45,
+        sfxVolume: typeof p.sfxVolume === 'number' ? Math.max(0, Math.min(1, p.sfxVolume)) : 0.65,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { muted: false, musicVolume: 0.45, sfxVolume: 0.65 };
+}
+
+// Pentatonic / modal frequencies (D dorian / minor / major palette)
+const PEACE_NOTES = [293.66, 329.63, 392.0, 440.0, 493.88, 587.33, 659.25];
+const WAR_BASS = [146.83, 146.83, 130.81, 164.81, 146.83, 174.61, 130.81, 110.0];
+const URGENT_STRINGS = [220.0, 233.08, 220.0, 196.0];
+
+export class AudioEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private musicGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
+  private peaceGain: GainNode | null = null;
+  private warGain: GainNode | null = null;
+  private alertGain: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private brownBuffer: AudioBuffer | null = null;
+
+  private unlocked = false;
+  private settings: AudioSettingsState = loadSettings();
+  private mood: MusicMood = 'PEACE_START';
+  private nation: NationId = 'aurelia';
+  private musicTimer: number | null = null;
+  private stepIdx = 0;
+  private activeSfxCount = 0;
+  private maxPolyphony = 14;
+  private lastCaravanAt = 0;
+  private lastAlarmAt = 0;
+  private lastSfxByKind = new Map<SfxEvent, number>();
+  private droneOsc: OscillatorNode | null = null;
+  private moodHoldUntil = 0;
+
+  getSettings(): AudioSettingsState {
+    return { ...this.settings };
+  }
+
+  getMood(): MusicMood {
+    return this.mood;
+  }
+
+  setNation(nation: NationId) {
+    this.nation = nation;
+  }
+
+  updateSettings(patch: Partial<AudioSettingsState>) {
+    this.settings = { ...this.settings, ...patch };
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.settings));
+    } catch {
+      // ignore
+    }
+    this.applyGains();
+  }
+
+  toggleMute(): boolean {
+    this.updateSettings({ muted: !this.settings.muted });
+    return this.settings.muted;
+  }
+
+  unlock() {
+    if (this.unlocked) {
+      if (this.ctx?.state === 'suspended') this.ctx.resume().catch(() => {});
+      return;
+    }
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    this.ctx = new AudioCtx();
+    this.masterGain = this.ctx.createGain();
+    this.musicGain = this.ctx.createGain();
+    this.sfxGain = this.ctx.createGain();
+    this.peaceGain = this.ctx.createGain();
+    this.warGain = this.ctx.createGain();
+    this.alertGain = this.ctx.createGain();
+
+    this.peaceGain.gain.value = 1;
+    this.warGain.gain.value = 0.0001;
+    this.alertGain.gain.value = 0.0001;
+
+    this.peaceGain.connect(this.musicGain);
+    this.warGain.connect(this.musicGain);
+    this.alertGain.connect(this.musicGain);
+    this.musicGain.connect(this.masterGain);
+    this.sfxGain.connect(this.masterGain);
+    this.masterGain.connect(this.ctx.destination);
+
+    // Pre-build reusable noise buffers
+    const sr = this.ctx.sampleRate;
+    const white = this.ctx.createBuffer(1, sr * 1.0, sr);
+    const wd = white.getChannelData(0);
+    for (let i = 0; i < wd.length; i++) wd[i] = Math.random() * 2 - 1;
+    this.noiseBuffer = white;
+
+    const brown = this.ctx.createBuffer(1, sr * 1.2, sr);
+    const bd = brown.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < bd.length; i++) {
+      const w = Math.random() * 2 - 1;
+      last = (last + 0.04 * w) / 1.04;
+      bd[i] = last * 3.0;
+    }
+    this.brownBuffer = brown;
+
+    this.applyGains();
+    this.startDrone();
+    this.startMusicSequencer();
+    this.unlocked = true;
+  }
+
+  private applyGains() {
+    if (!this.ctx || !this.masterGain || !this.musicGain || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.masterGain.gain.setTargetAtTime(this.settings.muted ? 0 : 1, now, 0.04);
+    this.musicGain.gain.setTargetAtTime(this.settings.musicVolume * 0.4, now, 0.08);
+    this.sfxGain.gain.setTargetAtTime(this.settings.sfxVolume * 0.7, now, 0.04);
+  }
+
+  private startDrone() {
+    if (!this.ctx || !this.peaceGain || this.droneOsc) return;
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.value = 73.42; // D2 warm historic drone
+    filter.type = 'lowpass';
+    filter.frequency.value = 180;
+    g.gain.value = 0.09;
+    osc.connect(filter);
+    filter.connect(g);
+    g.connect(this.peaceGain);
+    osc.start();
+    this.droneOsc = osc;
+  }
+
+  setMood(nextMood: MusicMood, holdSeconds = 0) {
+    const nowMs = performance.now();
+    if (this.mood === 'VICTORY' || this.mood === 'DEFEAT') {
+      if (nextMood !== 'PEACE_START') return;
+    }
+    if (nextMood !== 'VICTORY' && nextMood !== 'DEFEAT' && nextMood !== 'UNDER_ATTACK' && nowMs < this.moodHoldUntil) {
+      return;
+    }
+    if (holdSeconds > 0) this.moodHoldUntil = nowMs + holdSeconds * 1000;
+    if (this.mood === nextMood) return;
+    this.mood = nextMood;
+
+    if (!this.ctx || !this.peaceGain || !this.warGain || !this.alertGain) return;
+    const t = this.ctx.currentTime;
+    // Smooth 2.5s crossfade gains
+    if (nextMood === 'PEACE_START') {
+      this.peaceGain.gain.setTargetAtTime(1.0, t, 0.7);
+      this.warGain.gain.setTargetAtTime(0.0001, t, 0.7);
+      this.alertGain.gain.setTargetAtTime(0.0001, t, 0.6);
+    } else if (nextMood === 'WAR_ATTACK') {
+      this.peaceGain.gain.setTargetAtTime(0.25, t, 0.7);
+      this.warGain.gain.setTargetAtTime(1.0, t, 0.6);
+      this.alertGain.gain.setTargetAtTime(0.0001, t, 0.5);
+    } else if (nextMood === 'UNDER_ATTACK') {
+      this.peaceGain.gain.setTargetAtTime(0.15, t, 0.4);
+      this.warGain.gain.setTargetAtTime(0.65, t, 0.4);
+      this.alertGain.gain.setTargetAtTime(1.0, t, 0.25);
+    } else if (nextMood === 'VICTORY' || nextMood === 'DEFEAT') {
+      this.peaceGain.gain.setTargetAtTime(0.0001, t, 0.4);
+      this.warGain.gain.setTargetAtTime(0.0001, t, 0.4);
+      this.alertGain.gain.setTargetAtTime(0.0001, t, 0.4);
+      this.playEndFanfare(nextMood === 'VICTORY');
+    }
+  }
+
+  private startMusicSequencer() {
+    if (this.musicTimer) window.clearInterval(this.musicTimer);
+    this.musicTimer = window.setInterval(() => {
+      if (!this.ctx || this.ctx.state !== 'running' || this.settings.muted) return;
+      if (this.mood === 'VICTORY' || this.mood === 'DEFEAT') return;
+
+      const s = this.stepIdx++;
+      const now = this.ctx.currentTime;
+      const timbre = NATIONS[this.nation]?.timbre ?? 'lyre';
+
+      // PEACE layer: gentle plucked modal melody (~78 BPM)
+      if (this.peaceGain && s % 3 === 0 && Math.random() < 0.72) {
+        const freq = PEACE_NOTES[(s * 2 + Math.floor(Math.random() * 3)) % PEACE_NOTES.length];
+        this.playNationPluck(freq, now, timbre, this.peaceGain, 0.16);
+      }
+
+      // WAR layer: taiko frame drum + ostinato bass (~112 BPM)
+      if (this.warGain && (this.mood === 'WAR_ATTACK' || this.mood === 'UNDER_ATTACK')) {
+        if (s % 2 === 0) {
+          const hit = s % 4 === 0 ? 78 : 102;
+          this.playDrum(hit, now, this.warGain, s % 4 === 0 ? 0.28 : 0.16);
+        }
+        if (s % 2 === 0) {
+          const bf = WAR_BASS[Math.floor(s / 2) % WAR_BASS.length];
+          this.playBassNote(bf, now, this.warGain, 0.16);
+        }
+      }
+
+      // UNDER_ATTACK layer: urgent staccato minor pulse
+      if (this.alertGain && this.mood === 'UNDER_ATTACK') {
+        const sf = URGENT_STRINGS[s % URGENT_STRINGS.length];
+        this.playStaccatoString(sf, now, this.alertGain, 0.14);
+        if (s % 8 === 0) {
+          this.playDrum(62, now, this.alertGain, 0.3);
+        }
+      }
+    }, 265);
+  }
+
+  private playNationPluck(freq: number, t: number, timbre: 'lyre' | 'oud' | 'brass' | 'flute', dest: AudioNode, vol: number) {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+    osc.type = timbre === 'brass' ? 'sawtooth' : timbre === 'flute' ? 'sine' : timbre === 'oud' ? 'triangle' : 'triangle';
+    osc.frequency.setValueAtTime(freq, t);
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(timbre === 'flute' ? 1200 : timbre === 'brass' ? 700 : 1800, t);
+    filter.frequency.exponentialRampToValueAtTime(320, t + 1.1);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + (timbre === 'flute' ? 0.08 : 0.015));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 1.3);
+    osc.connect(filter);
+    filter.connect(g);
+    g.connect(dest);
+    osc.start(t);
+    osc.stop(t + 1.35);
+  }
+
+  private playDrum(freq: number, t: number, dest: AudioNode, vol: number) {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq * 1.4, t);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.45, t + 0.16);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(t);
+    osc.stop(t + 0.26);
+  }
+
+  private playBassNote(freq: number, t: number, dest: AudioNode, vol: number) {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(freq, t);
+    filter.type = 'lowpass';
+    filter.frequency.value = 360;
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+    osc.connect(filter);
+    filter.connect(g);
+    g.connect(dest);
+    osc.start(t);
+    osc.stop(t + 0.38);
+  }
+
+  private playStaccatoString(freq: number, t: number, dest: AudioNode, vol: number) {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(freq, t);
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = 950;
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+    osc.connect(f);
+    f.connect(g);
+    g.connect(dest);
+    osc.start(t);
+    osc.stop(t + 0.16);
+  }
+
+  private playEndFanfare(victory: boolean) {
+    if (!this.ctx || !this.musicGain) return;
+    const t = this.ctx.currentTime;
+    const chord = victory ? [293.66, 369.99, 440, 587.33] : [220, 261.63, 329.63, 196];
+    chord.forEach((freq, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const filter = this.ctx!.createBiquadFilter();
+      const g = this.ctx!.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t + idx * 0.14);
+      filter.type = 'lowpass';
+      filter.frequency.value = victory ? 1600 : 650;
+      g.gain.setValueAtTime(0.0001, t + idx * 0.14);
+      g.gain.linearRampToValueAtTime(0.2, t + idx * 0.14 + 0.12);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 4.8);
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(this.musicGain!);
+      osc.start(t + idx * 0.14);
+      osc.stop(t + 5.0);
+    });
+  }
+
+  // ===== Procedural SFX with +/-6% pitch variation & polyphony limit =====
+  play(kind: SfxEvent) {
+    if (!this.unlocked || !this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (this.ctx.state !== 'running') return;
+
+    const nowMs = performance.now();
+    // Per-event throttling so large battles never clip
+    if (kind === 'caravan_income' && nowMs - this.lastCaravanAt < 4000) return;
+    if (kind === 'city_alarm' && nowMs - this.lastAlarmAt < 15000) return;
+    const last = this.lastSfxByKind.get(kind) ?? 0;
+    const minGap = kind === 'melee_hit' || kind === 'arrow_shot' ? 95 : kind === 'musket_shot' ? 85 : kind === 'cannon_boom' ? 160 : 40;
+    if (nowMs - last < minGap) return;
+    if (this.activeSfxCount >= this.maxPolyphony) return;
+
+    this.lastSfxByKind.set(kind, nowMs);
+    if (kind === 'caravan_income') this.lastCaravanAt = nowMs;
+    if (kind === 'city_alarm') {
+      this.lastAlarmAt = nowMs;
+      this.setMood('UNDER_ATTACK', 18);
+    }
+
+    const t = this.ctx.currentTime;
+    const pitch = 0.94 + Math.random() * 0.12; // +/-6%
+    this.activeSfxCount++;
+    window.setTimeout(() => {
+      this.activeSfxCount = Math.max(0, this.activeSfxCount - 1);
+    }, 350);
+
+    switch (kind) {
+      case 'ui_click':
+        this.tone(520 * pitch, 340 * pitch, 0.055, 'triangle', 0.22, t);
+        break;
+      case 'unit_select':
+        this.tone(680 * pitch, 820 * pitch, 0.065, 'sine', 0.2, t);
+        break;
+      case 'move_order':
+        this.tone(440 * pitch, 554 * pitch, 0.09, 'triangle', 0.22, t);
+        break;
+      case 'attack_order':
+        this.tone(240 * pitch, 140 * pitch, 0.12, 'sawtooth', 0.25, t);
+        this.noise(0.08, 1200 * pitch, 'bandpass', 0.18, t);
+        break;
+      case 'build_start':
+        this.tone(190 * pitch, 120 * pitch, 0.09, 'square', 0.16, t);
+        break;
+      case 'build_complete':
+        this.tone(392 * pitch, 392 * pitch, 0.35, 'triangle', 0.26, t);
+        this.tone(587.33 * pitch, 587.33 * pitch, 0.45, 'sine', 0.22, t + 0.06);
+        break;
+      case 'caravan_income':
+        this.tone(1180 * pitch, 1180 * pitch, 0.1, 'sine', 0.14, t);
+        this.tone(1560 * pitch, 1560 * pitch, 0.12, 'sine', 0.12, t + 0.07);
+        break;
+      case 'tech_complete':
+        this.tone(440, 440, 0.25, 'triangle', 0.25, t);
+        this.tone(554.37, 554.37, 0.25, 'triangle', 0.25, t + 0.09);
+        this.tone(659.25, 659.25, 0.45, 'sine', 0.28, t + 0.18);
+        break;
+      case 'age_up':
+        // Rising brass-fifth chord + bell swell
+        this.tone(220, 293.66, 0.9, 'sawtooth', 0.18, t, 1400);
+        this.tone(329.63, 440, 0.95, 'sawtooth', 0.18, t + 0.12, 1600);
+        this.tone(587.33, 587.33, 1.3, 'sine', 0.24, t + 0.25);
+        this.tone(880, 880, 1.1, 'triangle', 0.14, t + 0.35);
+        break;
+      case 'melee_hit':
+        this.noise(0.06, 2200 * pitch, 'highpass', 0.14, t);
+        this.tone(280 * pitch, 120 * pitch, 0.06, 'triangle', 0.12, t);
+        break;
+      case 'arrow_shot':
+        this.noise(0.09, 1700 * pitch, 'bandpass', 0.15, t);
+        break;
+      case 'musket_shot':
+        this.noise(0.11, 900 * pitch, 'lowpass', 0.26, t);
+        this.tone(180 * pitch, 65 * pitch, 0.09, 'sawtooth', 0.16, t);
+        break;
+      case 'cannon_boom':
+        this.tone(135 * pitch, 34 * pitch, 0.42, 'sine', 0.4, t);
+        this.brownNoise(0.45, 0.36, t);
+        break;
+      case 'building_destroy':
+        this.brownNoise(0.7, 0.42, t);
+        this.tone(95 * pitch, 28, 0.55, 'sawtooth', 0.26, t, 320);
+        break;
+      case 'city_alarm':
+        this.tone(420, 310, 0.28, 'sawtooth', 0.22, t, 900);
+        this.tone(420, 310, 0.28, 'sawtooth', 0.22, t + 0.38, 900);
+        break;
+      case 'missile_launch':
+        this.tone(220, 980, 0.85, 'sawtooth', 0.2, t, 1800);
+        this.brownNoise(0.85, 0.24, t);
+        break;
+    }
+  }
+
+  private tone(
+    f0: number,
+    f1: number,
+    dur: number,
+    type: OscillatorType,
+    vol: number,
+    t: number,
+    lpFreq?: number,
+  ) {
+    if (!this.ctx || !this.sfxGain) return;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f0, t);
+    if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    if (lpFreq) {
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = lpFreq;
+      osc.connect(f);
+      f.connect(g);
+    } else {
+      osc.connect(g);
+    }
+    g.connect(this.sfxGain);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  }
+
+  private noise(dur: number, freq: number, fType: BiquadFilterType, vol: number, t: number) {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const f = this.ctx.createBiquadFilter();
+    f.type = fType;
+    f.frequency.value = freq;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(this.sfxGain);
+    src.start(t);
+    src.stop(t + dur + 0.02);
+  }
+
+  private brownNoise(dur: number, vol: number, t: number) {
+    if (!this.ctx || !this.sfxGain || !this.brownBuffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.brownBuffer;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = 340;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(this.sfxGain);
+    src.start(t);
+    src.stop(t + dur + 0.03);
+  }
+
+  dispose() {
+    if (this.musicTimer) window.clearInterval(this.musicTimer);
+    this.droneOsc?.stop();
+    this.ctx?.close().catch(() => {});
+  }
+}
+
+export const audioEngine = new AudioEngine();

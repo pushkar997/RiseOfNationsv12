@@ -1,0 +1,422 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { UNITS } from '../../shared/gameData';
+import type {
+  BuildingType,
+  ClientMessage,
+  GameEvent,
+  GameSnapshot,
+  LobbyState,
+  MapData,
+  ServerMessage,
+} from '../../shared/types';
+import { audioEngine } from './audio/AudioEngine';
+import { AudioSettings } from './components/AudioSettings';
+import { CommandTray } from './components/CommandTray';
+import { DiplomacyDrawer } from './components/DiplomacyDrawer';
+import { Lobby } from './components/Lobby';
+import { Minimap } from './components/Minimap';
+import { TechPopover } from './components/TechPopover';
+import { TopBar } from './components/TopBar';
+import { InputController } from './game/InputController';
+import { GameRenderer } from './game/Renderer';
+import { gameSocket } from './net/socket';
+
+export function App() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rendererRef = useRef<GameRenderer | null>(null);
+  const inputRef = useRef<InputController | null>(null);
+  const activeSiloRef = useRef<string | null>(null);
+  const playerIdRef = useRef<string | null>(null);
+  const mapDataRef = useRef<MapData | null>(null);
+
+  const [connected, setConnected] = useState(false);
+  const [playerId, setPlayerId] = useState<string | null>(null);
+  const [lobby, setLobby] = useState<LobbyState | null>(null);
+  const [mapData, setMapData] = useState<MapData | null>(null);
+  const [snapshot, setSnapshot] = useState<GameSnapshot | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>([]);
+  const [selectedBuildingId, setSelectedBuildingId] = useState<string | null>(null);
+  const [activeBuildMode, setActiveBuildMode] = useState<BuildingType | null>(null);
+  const [targetActive, setTargetActive] = useState<string | null>(null);
+
+  const [techOpen, setTechOpen] = useState(false);
+  const [diplomacyOpen, setDiplomacyOpen] = useState(false);
+  const [audioOpen, setAudioOpen] = useState(false);
+  const [muted, setMuted] = useState(() => audioEngine.getSettings().muted);
+  const [showFps, setShowFps] = useState(true);
+  const [fps, setFps] = useState(60);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((cur) => (cur === msg ? null : cur));
+    }, 2800);
+  }, []);
+
+  const send = useCallback((msg: ClientMessage) => {
+    gameSocket.send(msg);
+  }, []);
+
+  const handleServerEvent = useCallback((ev: GameEvent) => {
+    const pid = playerIdRef.current;
+    switch (ev.kind) {
+      case 'building_complete':
+        if (ev.ownerId === pid) audioEngine.play('build_complete');
+        break;
+      case 'building_destroy':
+        audioEngine.play('building_destroy');
+        break;
+      case 'caravan_income':
+        if (ev.ownerId === pid) audioEngine.play('caravan_income');
+        break;
+      case 'tech_complete':
+        if (ev.ownerId === pid) audioEngine.play('tech_complete');
+        break;
+      case 'age_up':
+        if (ev.ownerId === pid) audioEngine.play('age_up');
+        break;
+      case 'city_alarm':
+        if (ev.ownerId === pid) audioEngine.play('city_alarm');
+        break;
+      case 'missile_launch':
+        audioEngine.play('missile_launch');
+        break;
+      case 'nuke_impact':
+      case 'missile_impact':
+      case 'cannon_boom':
+        audioEngine.play('cannon_boom');
+        break;
+      case 'musket_shot':
+        audioEngine.play('musket_shot');
+        break;
+      case 'arrow_shot':
+        audioEngine.play('arrow_shot');
+        break;
+      case 'melee_hit':
+        audioEngine.play('melee_hit');
+        break;
+    }
+  }, []);
+
+  // Connect WebSocket once
+  useEffect(() => {
+    gameSocket.onStatusChange = (c) => setConnected(c);
+    gameSocket.connect();
+
+    const unsub = gameSocket.onMessage((msg: ServerMessage) => {
+      switch (msg.type) {
+        case 'welcome':
+          playerIdRef.current = msg.playerId;
+          setPlayerId(msg.playerId);
+          setError(null);
+          break;
+        case 'lobby_state':
+          setLobby(msg.lobby);
+          setSnapshot(null);
+          setMapData(null);
+          break;
+        case 'game_start':
+          mapDataRef.current = msg.mapData;
+          setMapData(msg.mapData);
+          setLobby(null);
+          setSnapshot(msg.snapshot);
+          audioEngine.setMood('PEACE_START');
+          if (rendererRef.current) {
+            rendererRef.current.setPlayerId(playerIdRef.current);
+            rendererRef.current.setMap(msg.mapData);
+            rendererRef.current.applySnapshot(msg.snapshot);
+            const cap = msg.snapshot.buildings.find((b) => b.ownerId === playerIdRef.current && b.type === 'city');
+            if (cap) rendererRef.current.centerOnTile(cap.tx + 1, cap.ty + 1);
+          }
+          break;
+        case 'snapshot':
+          setSnapshot(msg.snapshot);
+          rendererRef.current?.applySnapshot(msg.snapshot, handleServerEvent);
+          if (msg.snapshot.phase === 'ended' && msg.snapshot.winner) {
+            audioEngine.setMood(msg.snapshot.winner.playerId === playerIdRef.current ? 'VICTORY' : 'DEFEAT');
+          }
+          break;
+        case 'error':
+          setError(msg.message);
+          showToast(msg.message);
+          break;
+      }
+    });
+
+    return () => {
+      unsub();
+    };
+  }, [handleServerEvent, showToast]);
+
+  // Initialize Canvas Renderer + InputController when entering game phase
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !mapData) return;
+
+    const renderer = new GameRenderer(canvas);
+    renderer.setPlayerId(playerIdRef.current);
+    renderer.setMap(mapData);
+    if (snapshot) {
+      renderer.applySnapshot(snapshot);
+      const cap = snapshot.buildings.find((b) => b.ownerId === playerIdRef.current && b.type === 'city');
+      if (cap) renderer.centerOnTile(cap.tx + 1, cap.ty + 1);
+    }
+    renderer.start();
+    rendererRef.current = renderer;
+
+    const input = new InputController(canvas, renderer, {
+      getPlayerId: () => playerIdRef.current,
+      getMapData: () => mapDataRef.current,
+      send,
+      onSelectionChange: (uIds, bId) => {
+        setSelectedUnitIds(uIds);
+        setSelectedBuildingId(bId);
+      },
+      onBuildPlaced: () => setActiveBuildMode(null),
+      onTargetFired: () => setTargetActive(null),
+      onSfx: (k) => audioEngine.play(k),
+      onWarAction: () => audioEngine.setMood('WAR_ATTACK', 20),
+      getActiveMissileSilo: () => activeSiloRef.current,
+    });
+    inputRef.current = input;
+
+    const onResize = () => renderer.resize();
+    window.addEventListener('resize', onResize);
+
+    const fpsInterval = window.setInterval(() => {
+      setFps(renderer.fps);
+    }, 500);
+
+    // Unlock audio on first pointer event
+    const unlockOnce = () => audioEngine.unlock();
+    window.addEventListener('pointerdown', unlockOnce, { once: true });
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.clearInterval(fpsInterval);
+      input.destroy();
+      renderer.stop();
+      rendererRef.current = null;
+      inputRef.current = null;
+    };
+    // Only recreate renderer when map changes (game start / leave)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapData]);
+
+  // Quick tablet pills
+  const selectAllArmy = () => {
+    if (!snapshot || !playerId) return;
+    audioEngine.unlock();
+    const armyIds = snapshot.units
+      .filter((u) => u.ownerId === playerId && UNITS[u.type].isCombat && u.type !== 'scout')
+      .map((u) => u.id);
+    if (armyIds.length === 0) {
+      showToast('No combat units trained yet.');
+      return;
+    }
+    rendererRef.current!.selectedUnitIds = new Set(armyIds);
+    rendererRef.current!.selectedBuildingId = null;
+    setSelectedUnitIds(armyIds);
+    setSelectedBuildingId(null);
+    audioEngine.play('unit_select');
+  };
+
+  const selectIdleCitizen = () => {
+    if (!snapshot || !playerId) return;
+    audioEngine.unlock();
+    const idle = snapshot.units.find((u) => u.ownerId === playerId && u.type === 'citizen' && u.state === 'idle');
+    const anyCit = idle ?? snapshot.units.find((u) => u.ownerId === playerId && u.type === 'citizen');
+    if (!anyCit) {
+      showToast('No citizens available.');
+      return;
+    }
+    rendererRef.current!.selectedUnitIds = new Set([anyCit.id]);
+    rendererRef.current!.selectedBuildingId = null;
+    rendererRef.current!.centerOnTile(anyCit.x, anyCit.y);
+    setSelectedUnitIds([anyCit.id]);
+    setSelectedBuildingId(null);
+    audioEngine.play('unit_select');
+  };
+
+  const enterBuildMode = (type: BuildingType | null) => {
+    setActiveBuildMode(type);
+    setTargetActive(null);
+    if (rendererRef.current) {
+      rendererRef.current.targetMode = null;
+      rendererRef.current.buildMode = type ? { type, hoverTx: 0, hoverTy: 0 } : null;
+    }
+  };
+
+  const enterTargetMode = (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | null, siloId?: string) => {
+    setTargetActive(kind);
+    setActiveBuildMode(null);
+    activeSiloRef.current = siloId ?? null;
+    if (rendererRef.current) {
+      rendererRef.current.buildMode = null;
+      rendererRef.current.targetMode = kind ? { kind, hoverX: 18, hoverY: 12 } : null;
+    }
+  };
+
+  const returnToLobby = () => {
+    gameSocket.clearSession();
+    send({ type: 'leave_room' });
+    setLobby(null);
+    setSnapshot(null);
+    setMapData(null);
+    setSelectedUnitIds([]);
+    setSelectedBuildingId(null);
+    audioEngine.setMood('PEACE_START');
+  };
+
+  const me = snapshot?.players.find((p) => p.id === playerId);
+
+  if (!mapData || !snapshot || !me) {
+    return (
+      <Lobby
+        lobby={lobby}
+        playerId={playerId}
+        connected={connected}
+        error={error}
+        send={send}
+        onLeave={returnToLobby}
+      />
+    );
+  }
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-stone-950">
+      {/* Full-bleed 60 FPS Canvas */}
+      <canvas ref={canvasRef} className="block w-full h-full touch-none" />
+
+      {/* Top HUD */}
+      <TopBar
+        me={me}
+        snapshot={snapshot}
+        fps={fps}
+        showFps={showFps}
+        onToggleFps={() => setShowFps((v) => !v)}
+        onOpenTech={() => setTechOpen(true)}
+        onOpenDiplomacy={() => setDiplomacyOpen(true)}
+        onOpenAudio={() => setAudioOpen(true)}
+        muted={muted}
+        onToggleMute={() => {
+          audioEngine.unlock();
+          setMuted(audioEngine.toggleMute());
+        }}
+        send={send}
+      />
+
+      {/* Tablet-first Left-edge Quick Pills */}
+      <div className="pointer-events-auto fixed left-2.5 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2">
+        <button
+          onClick={selectIdleCitizen}
+          className="hud-panel hud-btn px-2.5 py-2 rounded-xl text-[11px] font-bold text-amber-200 flex items-center gap-1.5 shadow-lg"
+          title="Select Idle Citizen"
+        >
+          <span>👷</span>
+          <span className="hidden sm:inline">Citizen</span>
+        </button>
+        <button
+          onClick={selectAllArmy}
+          className="hud-panel hud-btn px-2.5 py-2 rounded-xl text-[11px] font-bold text-red-200 flex items-center gap-1.5 shadow-lg"
+          title="Select All Army"
+        >
+          <span>⚔</span>
+          <span className="hidden sm:inline">Army</span>
+        </button>
+        <button
+          onClick={() => {
+            const cap = snapshot.buildings.find((b) => b.ownerId === me.id && b.type === 'city');
+            if (cap) rendererRef.current?.centerOnTile(cap.tx + 1, cap.ty + 1);
+          }}
+          className="hud-panel hud-btn px-2.5 py-2 rounded-xl text-[11px] font-bold text-sky-200 flex items-center gap-1.5 shadow-lg"
+          title="Jump to Capital"
+        >
+          <span>★</span>
+          <span className="hidden sm:inline">Capital</span>
+        </button>
+      </div>
+
+      {/* Placement / Targeting Banner */}
+      {(activeBuildMode || targetActive) && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 hud-panel rounded-full px-4 py-1.5 text-xs font-bold text-amber-200 flex items-center gap-3">
+          <span>
+            {activeBuildMode
+              ? `Tap map to place ${activeBuildMode.replace('_', ' ')}`
+              : `Tap target location for ${targetActive?.replace('_', ' ')}`}
+          </span>
+          <button
+            onClick={() => {
+              enterBuildMode(null);
+              enterTargetMode(null);
+            }}
+            className="text-red-300 hover:text-red-200"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+
+      {/* Toast Notifications */}
+      {toast && (
+        <div className="fixed top-16 right-3 z-30 bg-red-950/90 border border-red-500/60 rounded-xl px-3 py-2 text-xs text-red-100 shadow-xl">
+          {toast}
+        </div>
+      )}
+
+      {/* Bottom-Left Minimap */}
+      <Minimap mapData={mapData} snapshot={snapshot} renderer={rendererRef.current} />
+
+      {/* Bottom-Center/Right Context Command Tray */}
+      <CommandTray
+        me={me}
+        snapshot={snapshot}
+        selectedUnitIds={selectedUnitIds}
+        selectedBuildingId={selectedBuildingId}
+        activeBuildMode={activeBuildMode}
+        onEnterBuildMode={enterBuildMode}
+        onEnterTargetMode={enterTargetMode}
+        onOpenTech={() => setTechOpen(true)}
+        send={send}
+      />
+
+      {/* Modals */}
+      {techOpen && <TechPopover me={me} snapshot={snapshot} send={send} onClose={() => setTechOpen(false)} />}
+      {diplomacyOpen && <DiplomacyDrawer me={me} snapshot={snapshot} send={send} onClose={() => setDiplomacyOpen(false)} />}
+      {audioOpen && <AudioSettings onClose={() => setAudioOpen(false)} />}
+
+      {/* Victory / Defeat Overlay */}
+      {snapshot.phase === 'ended' && snapshot.winner && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="hud-panel rounded-2xl max-w-md w-full p-6 text-center space-y-4">
+            <div className="text-xs uppercase tracking-[0.25em] text-amber-400">Match Concluded</div>
+            <h2 className="text-3xl font-black text-amber-100">
+              {snapshot.winner.playerId === me.id ? 'Victory!' : 'Defeat'}
+            </h2>
+            <p className="text-sm text-stone-300">
+              <strong>{snapshot.winner.playerName}</strong> won by{' '}
+              <span className="text-amber-300 font-semibold">
+                {snapshot.winner.reason === 'capital'
+                  ? 'Conquest (Capital Elimination)'
+                  : snapshot.winner.reason === 'territory'
+                  ? 'Territory Control (70%)'
+                  : 'Wonder Supremacy'}
+              </span>
+              .
+            </p>
+            <button
+              onClick={returnToLobby}
+              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-sm"
+            >
+              Return to Lobby
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+export default App;

@@ -1,0 +1,387 @@
+import { useState } from 'react';
+import {
+  AGES,
+  BUILDINGS,
+  CRUISE_MISSILE_COST,
+  NATIONS,
+  NUKE_MISSILE_COST,
+  RESOURCE_IDS,
+  SPECIAL_TECHS,
+  UNITS,
+  canAfford,
+  getCaravanCost,
+} from '../../../shared/gameData';
+import type {
+  BuildingState,
+  BuildingType,
+  ClientMessage,
+  GameSnapshot,
+  PartialResourceBag,
+  PlayerState,
+  UnitState,
+  UnitType,
+} from '../../../shared/types';
+import { audioEngine } from '../audio/AudioEngine';
+import { BuildingIcon, ResourceIcon, UnitIcon } from './Icons';
+
+interface CommandTrayProps {
+  me: PlayerState;
+  snapshot: GameSnapshot;
+  selectedUnitIds: string[];
+  selectedBuildingId: string | null;
+  activeBuildMode: BuildingType | null;
+  onEnterBuildMode: (type: BuildingType | null) => void;
+  onEnterTargetMode: (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | null, siloId?: string) => void;
+  onOpenTech: () => void;
+  send: (msg: ClientMessage) => void;
+}
+
+function CostChips({ cost }: { cost: PartialResourceBag }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+      {RESOURCE_IDS.filter((r) => (cost[r] ?? 0) > 0).map((r) => (
+        <span key={r} className="inline-flex items-center gap-0.5 text-stone-200 tabular-nums">
+          <ResourceIcon id={r} size={12} /> {cost[r]}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+const ALL_BUILD_TYPES: BuildingType[] = [
+  'city', 'farm', 'woodcutter', 'mine', 'oil_well', 'granary', 'lumber_mill', 'smelter', 'refinery',
+  'temple', 'market', 'library', 'university', 'wonder',
+  'barracks', 'stable', 'siege_factory', 'tower', 'fort', 'airbase', 'missile_silo',
+];
+
+export function CommandTray({
+  me,
+  snapshot,
+  selectedUnitIds,
+  selectedBuildingId,
+  activeBuildMode,
+  onEnterBuildMode,
+  onEnterTargetMode,
+  onOpenTech,
+  send,
+}: CommandTrayProps) {
+  const [buildTab, setBuildTab] = useState<'civic' | 'military'>('civic');
+  const [tooltip, setTooltip] = useState<{ title: string; desc: string; cost?: PartialResourceBag } | null>(null);
+
+  const selUnits: UnitState[] = snapshot.units.filter((u) => selectedUnitIds.includes(u.id));
+  const selBuilding: BuildingState | undefined = selectedBuildingId
+    ? snapshot.buildings.find((b) => b.id === selectedBuildingId)
+    : undefined;
+
+  const hasCitizen = selUnits.some((u) => u.type === 'citizen');
+  const hasAircraft = selUnits.some((u) => u.type === 'fighter' || u.type === 'bomber');
+  const singleCaravan = selUnits.length === 1 && selUnits[0].type === 'caravan' ? selUnits[0] : undefined;
+
+  if (selUnits.length === 0 && !selBuilding) {
+    return null;
+  }
+
+  const getBuildCost = (t: BuildingType): PartialResourceBag => {
+    const base = { ...BUILDINGS[t].cost };
+    const n = NATIONS[me.nation];
+    if ((t === 'library' || t === 'university') && base.timber) base.timber = Math.round(base.timber * n.libUniTimberMult);
+    if (t === 'farm' && base.timber) base.timber = Math.round(base.timber * n.farmTimberMult);
+    return base;
+  };
+
+  return (
+    <div className="pointer-events-auto fixed bottom-2.5 right-2.5 left-[176px] sm:left-[184px] z-20 flex flex-col items-end gap-1.5 max-w-[680px] ml-auto">
+      {/* Hover/tap tooltip */}
+      {tooltip && (
+        <div className="hud-panel rounded-lg px-2.5 py-1.5 text-[11px] max-w-xs space-y-0.5">
+          <div className="font-bold text-amber-200">{tooltip.title}</div>
+          <div className="text-stone-300 leading-tight">{tooltip.desc}</div>
+          {tooltip.cost && <CostChips cost={tooltip.cost} />}
+        </div>
+      )}
+
+      <div className="hud-panel rounded-2xl p-2 sm:p-2.5 w-full space-y-2">
+        {/* Caravan Selected Info */}
+        {singleCaravan && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
+            <div className="flex items-center gap-2">
+              <UnitIcon type="caravan" size={24} />
+              <div>
+                <div className="font-bold text-amber-200">Trade Caravan (HP {Math.round(singleCaravan.hp)}/{singleCaravan.maxHp})</div>
+                {singleCaravan.caravan ? (
+                  <div className="text-[11px] text-stone-300">
+                    Route active • <strong className="text-amber-300">+{singleCaravan.caravan.wealthPerTick} Wealth/trip</strong> • Dist ×{singleCaravan.caravan.distanceMult.toFixed(1)} • Painting road tiles
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-stone-400">Build a second City to begin Caravan trade routes.</div>
+                )}
+              </div>
+            </div>
+            <button
+              onClick={() => send({ type: 'cmd_delete', entityIds: [singleCaravan.id] })}
+              className="hud-btn px-2 py-1 rounded text-[10px] text-red-300"
+            >
+              Disband
+            </button>
+          </div>
+        )}
+
+        {/* Citizen Selected -> Build Civic | Military tabs */}
+        {hasCitizen && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => {
+                    audioEngine.play('ui_click');
+                    setBuildTab('civic');
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                    buildTab === 'civic' ? 'bg-amber-500 text-stone-950' : 'bg-stone-800/80 text-stone-300'
+                  }`}
+                >
+                  Civic
+                </button>
+                <button
+                  onClick={() => {
+                    audioEngine.play('ui_click');
+                    setBuildTab('military');
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                    buildTab === 'military' ? 'bg-red-500 text-white' : 'bg-stone-800/80 text-stone-300'
+                  }`}
+                >
+                  Military
+                </button>
+              </div>
+              <span className="text-[10px] text-stone-400">
+                {activeBuildMode ? `Click map to place ${BUILDINGS[activeBuildMode].name}` : `${selUnits.length} unit(s) selected`}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {ALL_BUILD_TYPES.filter((t) => BUILDINGS[t].category === buildTab && (t !== 'wonder' || snapshot.wonderVictory)).map((t) => {
+                const def = BUILDINGS[t];
+                const cost = getBuildCost(t);
+                const locked = me.age < def.minAge;
+                const affordable = canAfford(me.resources, cost);
+                const label = t === 'stable' && me.age >= 5 ? def.industrialName! : def.name;
+                return (
+                  <button
+                    key={t}
+                    disabled={locked || !affordable}
+                    onMouseEnter={() =>
+                      setTooltip({
+                        title: `${label}${locked ? ` (${AGES[def.minAge].name})` : ''}`,
+                        desc: def.description,
+                        cost,
+                      })
+                    }
+                    onMouseLeave={() => setTooltip(null)}
+                    onClick={() => {
+                      audioEngine.play('ui_click');
+                      onEnterBuildMode(activeBuildMode === t ? null : t);
+                    }}
+                    className={`hud-btn shrink-0 min-w-[54px] h-[52px] rounded-xl flex flex-col items-center justify-center gap-0.5 px-1.5 ${
+                      activeBuildMode === t ? 'ring-2 ring-sky-400 border-sky-400 bg-sky-950/70' : ''
+                    }`}
+                  >
+                    <BuildingIcon type={t} size={22} />
+                    <span className="text-[9px] font-semibold text-stone-200 leading-none truncate max-w-[52px]">
+                      {label.split(' ')[0]}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Aircraft Strike Button */}
+        {hasAircraft && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-sky-200">{selUnits.length} Aircraft Ready</span>
+            <button
+              onClick={() => {
+                audioEngine.play('ui_click');
+                onEnterTargetMode('air_strike');
+              }}
+              className="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs"
+            >
+              ✈ Launch Air Strike
+            </button>
+          </div>
+        )}
+
+        {/* Other Combat Units Quick Info */}
+        {!hasCitizen && !singleCaravan && !hasAircraft && selUnits.length > 0 && (
+          <div className="flex items-center justify-between gap-2 text-xs px-1">
+            <div className="flex items-center gap-2">
+              <UnitIcon type={selUnits[0].type} size={24} />
+              <div>
+                <div className="font-bold text-stone-100">
+                  {selUnits.length}× {UNITS[selUnits[0].type].ageNames?.[me.age] ?? UNITS[selUnits[0].type].name}
+                </div>
+                <div className="text-[10px] text-stone-400">
+                  Right-click or tap enemy to attack • Tap ground to move
+                </div>
+              </div>
+            </div>
+            <button
+              onClick={() => send({ type: 'cmd_delete', entityIds: selUnits.map((u) => u.id) })}
+              className="hud-btn px-2.5 py-1.5 rounded-lg text-[10px] text-red-300"
+            >
+              Disband
+            </button>
+          </div>
+        )}
+
+        {/* Building Selected */}
+        {selBuilding && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 border-b border-stone-700/60 pb-1.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <BuildingIcon type={selBuilding.type} size={22} />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-amber-200 truncate">
+                    {selBuilding.type === 'city'
+                      ? `${selBuilding.isCapital ? '★ ' : ''}${selBuilding.cityName ?? 'City'} (${selBuilding.citySize})`
+                      : selBuilding.type === 'stable' && me.age >= 5
+                      ? 'Auto Plant'
+                      : BUILDINGS[selBuilding.type].name}
+                  </div>
+                  <div className="text-[10px] text-stone-400 tabular-nums">
+                    HP {Math.round(selBuilding.hp)}/{selBuilding.maxHp}
+                    {selBuilding.type === 'university' ? ` • Scholars ${selBuilding.scholarsAssigned}/7` : ''}
+                    {selBuilding.type === 'market' ? ` • Caravans ${me.caravanCount}/${me.caravanCap}` : ''}
+                    {selBuilding.garrisonIds.length > 0 ? ` • Garrison ${selBuilding.garrisonIds.length}` : ''}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {selBuilding.garrisonIds.length > 0 && (
+                  <button
+                    onClick={() => send({ type: 'cmd_ungarrison', buildingId: selBuilding.id })}
+                    className="hud-btn px-2.5 py-1 rounded-lg text-[10px] font-bold text-emerald-300"
+                  >
+                    Ungarrison
+                  </button>
+                )}
+                {selBuilding.type === 'library' && (
+                  <button
+                    onClick={onOpenTech}
+                    className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-stone-950 text-[11px] font-bold"
+                  >
+                    Open Research
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Active queue bar */}
+            {selBuilding.queue.length > 0 && (
+              <div className="flex items-center gap-2 bg-stone-900/80 rounded-lg px-2 py-1 text-[10px]">
+                <span className="text-amber-300 font-bold truncate">
+                  {selBuilding.queue[0].kind === 'unit'
+                    ? `Training ${UNITS[selBuilding.queue[0].targetId as UnitType]?.name ?? selBuilding.queue[0].targetId}`
+                    : `Researching…`}
+                </span>
+                <div className="flex-1 h-1.5 bg-stone-700 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-amber-400 transition-all"
+                    style={{ width: `${Math.min(100, (selBuilding.queue[0].progress / selBuilding.queue[0].duration) * 100)}%` }}
+                  />
+                </div>
+                <span className="text-stone-400 tabular-nums">({selBuilding.queue.length})</span>
+              </div>
+            )}
+
+            {/* Train / Research / Missile buttons */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {BUILDINGS[selBuilding.type].trains.map((ut) => {
+                const uDef = UNITS[ut];
+                const cost = ut === 'caravan' ? getCaravanCost(me.caravansBuilt) : uDef.cost;
+                const locked = me.age < uDef.minAge;
+                const capBlocked = ut === 'caravan' ? me.caravanCount >= me.caravanCap : me.pop + uDef.popCost > me.popCap;
+                const canBuy = !locked && !capBlocked && canAfford(me.resources, cost);
+                const label = uDef.ageNames?.[me.age] ?? uDef.name;
+                return (
+                  <button
+                    key={ut}
+                    disabled={!selBuilding.built || !canBuy}
+                    onMouseEnter={() => setTooltip({ title: label, desc: uDef.description, cost })}
+                    onMouseLeave={() => setTooltip(null)}
+                    onClick={() => {
+                      audioEngine.play('ui_click');
+                      send({ type: 'cmd_train', buildingId: selBuilding.id, unitType: ut });
+                    }}
+                    className="hud-btn shrink-0 min-w-[60px] h-[52px] rounded-xl flex flex-col items-center justify-center gap-0.5 px-2"
+                  >
+                    <UnitIcon type={ut} size={22} />
+                    <span className="text-[9px] font-semibold text-stone-200 leading-none truncate max-w-[58px]">{label}</span>
+                  </button>
+                );
+              })}
+
+              {BUILDINGS[selBuilding.type].specialTechs.map((tid) => {
+                const tech = SPECIAL_TECHS[tid];
+                if (!tech) return null;
+                const owned = Boolean(me.techs.special[tid]);
+                const prereqMet = !tech.requires || Boolean(me.techs.special[tech.requires]);
+                const locked = me.age < tech.minAge || !prereqMet;
+                const canBuy = !owned && !locked && canAfford(me.resources, tech.cost);
+                if (owned) return null;
+                return (
+                  <button
+                    key={tid}
+                    disabled={!selBuilding.built || !canBuy}
+                    onMouseEnter={() => setTooltip({ title: tech.name, desc: tech.summary, cost: tech.cost })}
+                    onMouseLeave={() => setTooltip(null)}
+                    onClick={() => {
+                      audioEngine.play('ui_click');
+                      send({ type: 'cmd_research_special', buildingId: selBuilding.id, techId: tid });
+                    }}
+                    className="hud-btn shrink-0 min-w-[68px] h-[52px] rounded-xl flex flex-col items-center justify-center gap-0.5 px-2"
+                  >
+                    <span className="text-sky-300 text-xs font-bold">★</span>
+                    <span className="text-[9px] font-semibold text-stone-200 leading-tight text-center max-w-[68px] truncate">{tech.name}</span>
+                  </button>
+                );
+              })}
+
+              {selBuilding.type === 'missile_silo' && (
+                <>
+                  <button
+                    disabled={!selBuilding.built || !canAfford(me.resources, CRUISE_MISSILE_COST)}
+                    onMouseEnter={() => setTooltip({ title: 'Cruise Missile', desc: 'Precision tactical strike.', cost: CRUISE_MISSILE_COST })}
+                    onMouseLeave={() => setTooltip(null)}
+                    onClick={() => {
+                      audioEngine.play('ui_click');
+                      onEnterTargetMode('missile_cruise', selBuilding.id);
+                    }}
+                    className="hud-btn shrink-0 px-3 h-[52px] rounded-xl text-xs font-bold text-amber-300"
+                  >
+                    🚀 Cruise Strike
+                  </button>
+                  <button
+                    disabled={!selBuilding.built || !canAfford(me.resources, NUKE_MISSILE_COST)}
+                    onMouseEnter={() => setTooltip({ title: 'Nuclear Strike', desc: 'Massive AoE devastation + shockwave.', cost: NUKE_MISSILE_COST })}
+                    onMouseLeave={() => setTooltip(null)}
+                    onClick={() => {
+                      audioEngine.play('ui_click');
+                      onEnterTargetMode('missile_nuke', selBuilding.id);
+                    }}
+                    className="hud-btn shrink-0 px-3 h-[52px] rounded-xl text-xs font-bold text-red-400 border-red-500/50"
+                  >
+                    ☢ Nuclear Strike
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
