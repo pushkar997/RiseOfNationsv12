@@ -340,6 +340,22 @@ export class GameRenderer {
       if (!nearMountain) return 'Mines need a mountain nearby';
     }
 
+    if (type === 'dock') {
+      let nearWater = false;
+      for (let dy = -1; dy <= def.size && !nearWater; dy++) {
+        for (let dx = -1; dx <= def.size; dx++) {
+          if (dx >= 0 && dx < def.size && dy >= 0 && dy < def.size) continue;
+          const nx = tx + dx;
+          const ny = ty + dy;
+          if (nx >= 0 && nx < map.width && ny >= 0 && ny < map.height && map.tiles[ny * map.width + nx] === 'water') {
+            nearWater = true;
+            break;
+          }
+        }
+      }
+      if (!nearWater) return 'Docks must be placed adjacent to water';
+    }
+
     for (const building of snapshot.buildings) {
       const overlap = tx < building.tx + building.size && tx + def.size > building.tx &&
         ty < building.ty + building.size && ty + def.size > building.ty;
@@ -368,7 +384,7 @@ export class GameRenderer {
       if (farmCount >= 5) return 'This city already has 5 farms';
     }
 
-    if (type !== 'city' && type !== 'mine' && type !== 'oil_well' && snapshot.territory[ty * map.width + tx] !== player.id) {
+    if (type !== 'city' && type !== 'mine' && type !== 'oil_well' && type !== 'dock' && snapshot.territory[ty * map.width + tx] !== player.id) {
       return 'Place this building inside your territory';
     }
     const cost = { ...def.cost };
@@ -465,7 +481,8 @@ export class GameRenderer {
   }
 
   private updateFogOfWar(snap: GameSnapshot) {
-    if (!this.mapData || !this.fogCtx || !this.fogExplored || !this.myPlayerId) return;
+    const fogExplored = this.fogExplored;
+    if (!this.mapData || !this.fogCtx || !fogExplored || !this.myPlayerId) return;
     const mapW = this.mapData.width;
     const mapH = this.mapData.height;
     const visible = new Uint8Array(mapW * mapH);
@@ -484,7 +501,7 @@ export class GameRenderer {
           if (dx * dx + dy * dy <= r2) {
             const i = y * mapW + x;
             visible[i] = 1;
-            this.fogExplored[i] = 1;
+            fogExplored[i] = 1;
           }
         }
       }
@@ -494,7 +511,7 @@ export class GameRenderer {
     for (let i = 0; i < snap.territory.length && i < visible.length; i++) {
       if (snap.territory[i] === pid) {
         visible[i] = 1;
-        this.fogExplored[i] = 1;
+        fogExplored[i] = 1;
       }
     }
 
@@ -519,16 +536,16 @@ export class GameRenderer {
       const p = i * 4;
       if (visible[i]) {
         data[p + 3] = 0; // clear live vision
-      } else if (this.fogExplored[i]) {
-        data[p] = 9;
-        data[p + 1] = 12;
-        data[p + 2] = 18;
-        data[p + 3] = 112; // explored fog dim
+      } else if (fogExplored[i]) {
+        data[p] = 10;
+        data[p + 1] = 14;
+        data[p + 2] = 20;
+        data[p + 3] = 28; // clean explored fog (stays bright like classic RoN)
       } else {
-        data[p] = 7;
-        data[p + 1] = 9;
-        data[p + 2] = 13;
-        data[p + 3] = 238; // unexplored dark shroud
+        data[p] = 8;
+        data[p + 1] = 10;
+        data[p + 2] = 15;
+        data[p + 3] = 224; // unexplored shroud
       }
     }
     this.fogCtx.putImageData(img, 0, 0);

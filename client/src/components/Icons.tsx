@@ -102,6 +102,8 @@ export function BuildingIcon({ type, size = 24 }: { type: BuildingType; size?: n
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M8 20V8H6V5H9V7H11V5H13V7H15V5H18V8H16V20H8Z" fill="#78716c" {...common} /></svg>;
     case 'fort':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M12 3L19 6V12C19 16.5 15.8 19.8 12 21C8.2 19.8 5 16.5 5 12V6L12 3Z" fill="#7f1d1d" stroke="#fca5a5" strokeWidth="1.5" /></svg>;
+    case 'dock':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M3 16C5 14 7 14 9 16C11 18 13 18 15 16C17 14 19 14 21 16" stroke="#38bdf8" strokeWidth="1.8" strokeLinecap="round" /><path d="M5 13V8H19V13M12 8V4M12 4L16 6L12 8" stroke="#fbbf24" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>;
     case 'airbase':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M3 13L21 5L17 19L12 13L3 13Z" fill="#64748b" stroke="#38bdf8" strokeWidth="1.4" strokeLinejoin="round" /></svg>;
     case 'missile_silo':
@@ -138,5 +140,9 @@ export function UnitIcon({ type, size = 22 }: { type: UnitType; size?: number })
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M12 3L15 11L21 15L14 15L12 21L10 15L3 15L9 11L12 3Z" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1.2" /></svg>;
     case 'bomber':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M12 4L14 10L22 14V16L14 15L13 20H11L10 15L2 16V14L10 10L12 4Z" fill="#94a3b8" stroke="#fbbf24" strokeWidth="1.2" /></svg>;
+    case 'warship':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M3 14L6 18H18L21 14H3Z" fill="#92400e" stroke="#fef3c7" strokeWidth="1.2" /><path d="M11 14V6L17 9L11 12" fill="#e2e8f0" stroke="#e2e8f0" strokeWidth="1.2" /></svg>;
+    case 'transport_ship':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M3 15L6 19H18L21 15H3Z" fill="#78350f" stroke="#fde68a" strokeWidth="1.2" /><rect x="7" y="10" width="10" height="5" rx="1" fill="#b45309" stroke="#fef3c7" strokeWidth="1" /></svg>;
   }
 }

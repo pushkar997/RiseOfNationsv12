@@ -28,6 +28,7 @@ export type BuildingType =
   | 'siege_factory'
   | 'tower'
   | 'fort'
+  | 'dock'
   | 'airbase'
   | 'missile_silo'
   | 'wonder';
@@ -44,7 +45,9 @@ export type UnitType =
   | 'siege'
   | 'supply_wagon'
   | 'fighter'
-  | 'bomber';
+  | 'bomber'
+  | 'warship'
+  | 'transport_ship';
 
 export type ResourceBag = Record<ResourceId, number>;
 export type PartialResourceBag = Partial<ResourceBag>;
@@ -117,6 +120,7 @@ export interface UnitState {
   gatherTimer?: number;
   attackCooldown: number;
   garrisonedIn?: string;
+  passengerIds?: string[]; // embarked land units for transport_ship
   caravan?: CaravanRoute;
   airStrike?: AirStrikeOrder;
   attritionActive: boolean;
@@ -323,6 +327,8 @@ export type ClientMessage =
   | { type: 'cmd_repair'; unitIds: string[]; buildingId: string }
   | { type: 'cmd_garrison'; unitIds: string[]; buildingId: string }
   | { type: 'cmd_ungarrison'; buildingId: string }
+  | { type: 'cmd_embark'; unitIds: string[]; shipId: string }
+  | { type: 'cmd_disembark'; shipId: string }
   | { type: 'cmd_train'; buildingId: string; unitType: UnitType }
   | { type: 'cmd_research_library'; track: Exclude<LibraryTrack, 'age'> }
   | { type: 'cmd_research_special'; buildingId: string; techId: string }

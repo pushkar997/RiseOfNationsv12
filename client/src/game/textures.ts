@@ -634,6 +634,15 @@ export function drawBuildingSilhouette(
       break;
     }
 
+    case 'dock': {
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(px + 6, py + 12, pw - 12, ph - 16);
+      ctx.fillStyle = roofColor;
+      ctx.fillRect(px + 8, py + 6, pw - 16, 8);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(px + 6, py + ph - 8, pw - 12, 4);
+      break;
+    }
     case 'airbase': {
       // Asphalt runway
       ctx.fillStyle = '#334155';
@@ -905,6 +914,25 @@ export function drawUnitSprite(
       ctx.fillRect(-2, -3, 16, 6);
       ctx.fillStyle = color;
       ctx.fillRect(-8, -5, 5, 10);
+      break;
+    }
+    case 'warship':
+    case 'transport_ship': {
+      ctx.rotate(u.facing);
+      ctx.fillStyle = u.type === 'warship' ? '#5c4028' : '#78350f';
+      ctx.beginPath();
+      ctx.moveTo(14, 0);
+      ctx.lineTo(6, -7);
+      ctx.lineTo(-12, -6);
+      ctx.lineTo(-12, 6);
+      ctx.lineTo(6, 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = u.type === 'warship' ? '#f8fafc' : '#fde68a';
+      ctx.fillRect(-5, -4, 9, 8);
       break;
     }
     case 'fighter':

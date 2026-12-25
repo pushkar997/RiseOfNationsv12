@@ -667,6 +667,27 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     maxGarrison: 8,
     description: 'Heavy garrisonable stronghold protecting borders & chokepoints.',
   },
+  dock: {
+    type: 'dock',
+    name: 'Dock',
+    category: 'military',
+    minAge: 0,
+    cost: { timber: 90, wealth: 30 },
+    maxHp: 460,
+    size: 1,
+    buildTime: 12,
+    borderPush: 2,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    vision: 6,
+    popBonus: 2,
+    trains: ['warship', 'transport_ship'],
+    specialTechs: [],
+    economic: true,
+    maxGarrison: 0,
+    description: 'Coastal port adjacent to water. Trains Warships & Transport Ships.',
+  },
   airbase: {
     type: 'airbase',
     name: 'Airbase',
@@ -749,6 +770,8 @@ export interface UnitDef {
   counters: Partial<Record<UnitType | 'building', number>>; // damage multipliers
   isCombat: boolean;
   isFlying?: boolean;
+  isNaval?: boolean;
+  maxPassengers?: number;
   splashRadius?: number;
   description: string;
 }
@@ -969,6 +992,46 @@ export const UNITS: Record<UnitType, UnitDef> = {
     isFlying: true,
     splashRadius: 1.6,
     description: 'Heavy air strike against enemy buildings and massed troops.',
+  },
+  warship: {
+    type: 'warship',
+    name: 'Warship',
+    ageNames: { 0: 'Galley', 1: 'Trireme', 2: 'Carrack', 3: 'Frigate', 4: 'Man-of-War', 5: 'Ironclad', 6: 'Destroyer', 7: 'Stealth Cruiser' },
+    minAge: 0,
+    cost: { timber: 80, metal: 30, wealth: 25 },
+    maxHp: 260,
+    attack: 26,
+    range: 5.2,
+    attackRate: 1.6,
+    speed: 2.15,
+    vision: 7,
+    trainTime: 12,
+    popCost: 2,
+    counters: { building: 1.8, transport_ship: 1.5 },
+    isCombat: true,
+    isNaval: true,
+    splashRadius: 0.7,
+    description: 'Ocean warship with ranged cannon fire. Patrols straits & bombards coasts.',
+  },
+  transport_ship: {
+    type: 'transport_ship',
+    name: 'Transport Ship',
+    ageNames: { 0: 'Raft', 1: 'Barge', 2: 'Cog', 3: 'Galleon', 4: 'Clipper', 5: 'Steamship', 6: 'Landing Craft', 7: 'Amphib Carrier' },
+    minAge: 0,
+    cost: { timber: 70, wealth: 20 },
+    maxHp: 210,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    speed: 2.0,
+    vision: 6,
+    trainTime: 10,
+    popCost: 1,
+    counters: {},
+    isCombat: false,
+    isNaval: true,
+    maxPassengers: 6,
+    description: 'Carries up to 6 land units across ocean straits. Unload near any shore.',
   },
 };
 

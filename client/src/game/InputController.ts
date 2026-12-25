@@ -416,6 +416,7 @@ export class InputController {
     if (type === 'mine') return 'Mountain nearby: metal production';
     if (type === 'oil_well') return 'Oil deposit: oil production';
     if (type === 'farm') return 'City radius: food production';
+    if (type === 'dock') return 'Coastline: builds Warships & Transports';
     return 'Valid placement';
   }
 
@@ -539,6 +540,16 @@ export class InputController {
       this.cb.send({ type: 'cmd_attack', unitIds, targetId: enemyBldg.id });
       this.cb.onSfx('attack_order');
       this.cb.onWarAction();
+      return;
+    }
+
+    // 2b. Own Transport Ship hit -> embark selected land units
+    const ownTransport = this.renderer.getInterpolatedUnits().find(
+      (iu) => iu.state.ownerId === pid && iu.state.type === 'transport_ship' && Math.hypot(iu.x - w.tx, iu.y - w.ty) <= 0.9,
+    );
+    if (ownTransport && !unitIds.includes(ownTransport.state.id)) {
+      this.cb.send({ type: 'cmd_embark', unitIds, shipId: ownTransport.state.id });
+      this.cb.onSfx('move_order');
       return;
     }
 

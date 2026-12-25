@@ -51,7 +51,7 @@ function CostChips({ cost }: { cost: PartialResourceBag }) {
 const ALL_BUILD_TYPES: BuildingType[] = [
   'city', 'farm', 'woodcutter', 'mine', 'oil_well', 'granary', 'lumber_mill', 'smelter', 'refinery',
   'temple', 'market', 'library', 'university', 'wonder',
-  'barracks', 'stable', 'siege_factory', 'tower', 'fort', 'airbase', 'missile_silo',
+  'barracks', 'stable', 'siege_factory', 'tower', 'fort', 'dock', 'airbase', 'missile_silo',
 ];
 
 export function CommandTray({
@@ -76,6 +76,7 @@ export function CommandTray({
   const hasCitizen = selUnits.some((u) => u.type === 'citizen');
   const hasAircraft = selUnits.some((u) => u.type === 'fighter' || u.type === 'bomber');
   const singleCaravan = selUnits.length === 1 && selUnits[0].type === 'caravan' ? selUnits[0] : undefined;
+  const singleTransport = selUnits.length === 1 && selUnits[0].type === 'transport_ship' ? selUnits[0] : undefined;
 
   if (selUnits.length === 0 && !selBuilding) {
     return null;
@@ -213,8 +214,43 @@ export function CommandTray({
           </div>
         )}
 
+        {/* Transport Ship Embark / Disembark Panel */}
+        {singleTransport && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
+            <div className="flex items-center gap-2">
+              <UnitIcon type="transport_ship" size={24} />
+              <div>
+                <div className="font-bold text-sky-200">
+                  Transport Ship (HP {Math.round(singleTransport.hp)}/{singleTransport.maxHp})
+                </div>
+                <div className="text-[11px] text-stone-300">
+                  Passengers: <strong className="text-amber-300">{singleTransport.passengerIds?.length ?? 0}/6</strong> • Right-click/tap ship with land units to embark
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                disabled={!singleTransport.passengerIds || singleTransport.passengerIds.length === 0}
+                onClick={() => {
+                  audioEngine.play('ui_click');
+                  send({ type: 'cmd_disembark', shipId: singleTransport.id });
+                }}
+                className="hud-btn px-3 py-1.5 rounded-lg text-[11px] font-bold text-emerald-300 disabled:opacity-40"
+              >
+                Unload
+              </button>
+              <button
+                onClick={() => send({ type: 'cmd_delete', entityIds: [singleTransport.id] })}
+                className="hud-btn px-2 py-1.5 rounded-lg text-[10px] text-red-300"
+              >
+                Scuttle
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Other Combat Units Quick Info */}
-        {!hasCitizen && !singleCaravan && !hasAircraft && selUnits.length > 0 && (
+        {!hasCitizen && !singleCaravan && !singleTransport && !hasAircraft && selUnits.length > 0 && (
           <div className="flex items-center justify-between gap-2 text-xs px-1">
             <div className="flex items-center gap-2">
               <UnitIcon type={selUnits[0].type} size={24} />
@@ -260,6 +296,34 @@ export function CommandTray({
               </div>
 
               <div className="flex items-center gap-1.5">
+                {(!selBuilding.built || selBuilding.hp < selBuilding.maxHp) && selBuilding.ownerId === me.id && (
+                  <button
+                    onClick={() => {
+                      const citizens = snapshot.units.filter((u) => u.ownerId === me.id && u.type === 'citizen');
+                      if (citizens.length === 0) return;
+                      const cx = selBuilding.tx + selBuilding.size * 0.5;
+                      const cy = selBuilding.ty + selBuilding.size * 0.5;
+                      const idle = citizens.filter((u) => u.state === 'idle');
+                      const pool = idle.length > 0 ? idle : citizens;
+                      pool.sort((a, b) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy));
+                      audioEngine.play('build_start');
+                      send({ type: 'cmd_repair', unitIds: [pool[0].id], buildingId: selBuilding.id });
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 text-[10px] font-bold"
+                    title="Send idle or nearest citizen to finish building or repair"
+                  >
+                    {!selBuilding.built ? '⚒ Resume Build' : '⚒ Repair'}
+                  </button>
+                )}
+                {!selBuilding.built && selBuilding.ownerId === me.id && !selBuilding.isCapital && (
+                  <button
+                    onClick={() => send({ type: 'cmd_delete', entityIds: [selBuilding.id] })}
+                    className="hud-btn px-2 py-1 rounded-lg text-[10px] text-red-300"
+                    title="Cancel unfinished construction"
+                  >
+                    Cancel
+                  </button>
+                )}
                 {selBuilding.garrisonIds.length > 0 && (
                   <button
                     onClick={() => send({ type: 'cmd_ungarrison', buildingId: selBuilding.id })}

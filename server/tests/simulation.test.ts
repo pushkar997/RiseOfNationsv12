@@ -31,10 +31,10 @@ console.log('Running Epochs of Dominion headless simulation tests...');
   assert.equal(p2.caravanCap, 2, 'Vespera must have +1 Caravan cap (2 total at Commerce 0)');
   assert.equal(p1.caravanCap, 1, 'Aurelia base Caravan cap should be 1');
 
-  // Map dimensions & bridge check
-  assert.equal(sim.mapData.width, 36);
-  assert.equal(sim.mapData.height, 24);
-  assert.ok(sim.mapData.tiles.includes('bridge'), 'river_crossing must have bridges');
+  // Map dimensions & open ocean check (bridges removed in favor of naval crossings)
+  assert.equal(sim.mapData.width, 92);
+  assert.equal(sim.mapData.height, 64);
+  assert.ok(!sim.mapData.tiles.includes('bridge'), 'river_crossing must be bridge-free for naval play');
   assert.ok(sim.mapData.tiles.includes('water'), 'river_crossing must have water');
   console.log('  [PASS] Nation bonuses & river_crossing map generation');
 

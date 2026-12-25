@@ -147,6 +147,16 @@ export function runBotAI(sim: GameSimulation) {
       const ut: UnitType = player.age >= 2 && countU('supply_wagon') < 1 ? 'supply_wagon' : 'siege';
       sim.handleCommand(player.id, { type: 'cmd_train', buildingId: siegeF.id, unitType: ut });
     }
+    const dock = myBuildings.find((b) => b.type === 'dock' && b.built);
+    if (dock && dock.queue.length === 0 && player.pop < player.popCap - 2 && countU('warship') < 2) {
+      sim.handleCommand(player.id, { type: 'cmd_train', buildingId: dock.id, unitType: 'warship' });
+    }
+    if (!dock && countB('dock') === 0 && citizens.length > 0) {
+      const dPos = findBuildTile(sim, player.id, cap.tx, cap.ty, 'dock');
+      if (dPos) {
+        sim.handleCommand(player.id, { type: 'cmd_build', unitIds: [citizens[0].id], buildingType: 'dock', tx: dPos.x, ty: dPos.y });
+      }
+    }
 
     // 8. Attack wave when army reaches threshold
     const army = myUnits.filter((u) => UNITS[u.type].isCombat && u.type !== 'scout' && !u.garrisonedIn);
@@ -188,6 +198,21 @@ function findBuildTile(sim: GameSimulation, ownerId: string, cx: number, cy: num
     for (const node of sim.mapData.nodes) {
       if (node.type === 'oil_patch' && Math.hypot(node.x - cx, node.y - cy) < 12) {
         return { x: node.x, y: node.y };
+      }
+    }
+    return null;
+  }
+  if (type === 'dock') {
+    for (let r = 3; r <= 18; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+          const tx = cx + dx;
+          const ty = cy + dy;
+          if (tx < 1 || ty < 1 || tx >= MAP_WIDTH - 1 || ty >= MAP_HEIGHT - 1) continue;
+          if (sim.mapData.tiles[ty * MAP_WIDTH + tx] === 'water' || sim.mapData.tiles[ty * MAP_WIDTH + tx] === 'mountain') continue;
+          if (sim.isWaterAdjacent(tx, ty, 1)) return { x: tx, y: ty };
+        }
       }
     }
     return null;

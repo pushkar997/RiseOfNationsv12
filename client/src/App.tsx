@@ -273,21 +273,39 @@ export function App() {
     audioEngine.play('unit_select');
   };
 
+  const citizenCycleRef = useRef(0);
+
   const selectIdleCitizen = () => {
     if (!snapshot || !playerId) return;
     audioEngine.unlock();
-    const idle = snapshot.units.find((u) => u.ownerId === playerId && u.type === 'citizen' && u.state === 'idle');
-    const anyCit = idle ?? snapshot.units.find((u) => u.ownerId === playerId && u.type === 'citizen');
-    if (!anyCit) {
+    const allCitizens = snapshot.units.filter((u) => u.ownerId === playerId && u.type === 'citizen');
+    if (allCitizens.length === 0) {
       showToast('No citizens available.');
       return;
     }
-    rendererRef.current!.selectedUnitIds = new Set([anyCit.id]);
+    const idle = allCitizens.filter((u) => u.state === 'idle');
+    const pool = idle.length > 0 ? idle : allCitizens;
+    const picked = pool[citizenCycleRef.current % pool.length];
+    citizenCycleRef.current = (citizenCycleRef.current + 1) % pool.length;
+    rendererRef.current!.selectedUnitIds = new Set([picked.id]);
     rendererRef.current!.selectedBuildingId = null;
-    rendererRef.current!.centerOnTile(anyCit.x, anyCit.y);
-    setSelectedUnitIds([anyCit.id]);
+    rendererRef.current!.centerOnTile(picked.x, picked.y);
+    setSelectedUnitIds([picked.id]);
     setSelectedBuildingId(null);
     audioEngine.play('unit_select');
+    showToast(`Citizen (${picked.state}) selected — ${allCitizens.length} total, ${idle.length} idle`);
+  };
+
+  const jumpToUnfinished = () => {
+    if (!snapshot || !playerId) return;
+    const unbuilt = snapshot.buildings.find((b) => b.ownerId === playerId && !b.built);
+    if (!unbuilt) return;
+    rendererRef.current!.selectedUnitIds.clear();
+    rendererRef.current!.selectedBuildingId = unbuilt.id;
+    rendererRef.current!.centerOnTile(unbuilt.tx + unbuilt.size * 0.5, unbuilt.ty + unbuilt.size * 0.5);
+    setSelectedUnitIds([]);
+    setSelectedBuildingId(unbuilt.id);
+    audioEngine.play('ui_click');
   };
 
   const enterBuildMode = (type: BuildingType | null) => {
@@ -366,11 +384,21 @@ export function App() {
         <button
           onClick={selectIdleCitizen}
           className="hud-panel hud-btn px-2.5 py-2 rounded-xl text-[11px] font-bold text-amber-200 flex items-center gap-1.5 shadow-lg"
-          title="Select Idle Citizen"
+          title="Cycle through citizens (idle first)"
         >
           <span>👷</span>
-          <span className="hidden sm:inline">Citizen</span>
+          <span className="hidden sm:inline">Citizen ({snapshot.units.filter((u) => u.ownerId === me.id && u.type === 'citizen').length})</span>
         </button>
+        {snapshot.buildings.some((b) => b.ownerId === me.id && !b.built) && (
+          <button
+            onClick={jumpToUnfinished}
+            className="hud-panel hud-btn px-2.5 py-2 rounded-xl text-[11px] font-bold text-amber-300 ring-1 ring-amber-400/70 flex items-center gap-1.5 shadow-lg"
+            title="Jump to unfinished construction"
+          >
+            <span>⚒</span>
+            <span className="hidden sm:inline">Unbuilt ({snapshot.buildings.filter((b) => b.ownerId === me.id && !b.built).length})</span>
+          </button>
+        )}
         <button
           onClick={selectAllArmy}
           className="hud-panel hud-btn px-2.5 py-2 rounded-xl text-[11px] font-bold text-red-200 flex items-center gap-1.5 shadow-lg"

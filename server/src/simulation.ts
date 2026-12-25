@@ -242,11 +242,68 @@ export class GameSimulation {
     return this.mapData.tiles[ty * MAP_WIDTH + tx];
   }
 
-  isWalkable(tx: number, ty: number, flying = false): boolean {
+  isWalkable(tx: number, ty: number, flying = false, isNaval = false): boolean {
     if (tx < 0 || tx >= MAP_WIDTH || ty < 0 || ty >= MAP_HEIGHT) return false;
     if (flying) return true;
     const t = this.mapData.tiles[ty * MAP_WIDTH + tx];
+    if (isNaval) return t === 'water';
     return t !== 'water' && t !== 'mountain';
+  }
+
+  isWaterAdjacent(tx: number, ty: number, size: number): boolean {
+    for (let dy = -1; dy <= size; dy++) {
+      for (let dx = -1; dx <= size; dx++) {
+        if (dx >= 0 && dx < size && dy >= 0 && dy < size) continue;
+        const nx = tx + dx;
+        const ny = ty + dy;
+        if (nx >= 0 && nx < MAP_WIDTH && ny >= 0 && ny < MAP_HEIGHT) {
+          if (this.mapData.tiles[ny * MAP_WIDTH + nx] === 'water') return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  findNearestWaterTile(cx: number, cy: number, maxR = 4): Vec2 | null {
+    let best: Vec2 | null = null;
+    let bestD = Infinity;
+    const x0 = Math.max(0, Math.floor(cx) - maxR);
+    const x1 = Math.min(MAP_WIDTH - 1, Math.ceil(cx) + maxR);
+    const y0 = Math.max(0, Math.floor(cy) - maxR);
+    const y1 = Math.min(MAP_HEIGHT - 1, Math.ceil(cy) + maxR);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        if (this.mapData.tiles[y * MAP_WIDTH + x] === 'water') {
+          const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+          if (d < bestD) {
+            bestD = d;
+            best = { x: x + 0.5, y: y + 0.5 };
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  findNearestLandTile(cx: number, cy: number, maxR = 4): Vec2 | null {
+    let best: Vec2 | null = null;
+    let bestD = Infinity;
+    const x0 = Math.max(0, Math.floor(cx) - maxR);
+    const x1 = Math.min(MAP_WIDTH - 1, Math.ceil(cx) + maxR);
+    const y0 = Math.max(0, Math.floor(cy) - maxR);
+    const y1 = Math.min(MAP_HEIGHT - 1, Math.ceil(cy) + maxR);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        if (this.isWalkable(x, y, false, false)) {
+          const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+          if (d < bestD) {
+            bestD = d;
+            best = { x: x + 0.5, y: y + 0.5 };
+          }
+        }
+      }
+    }
+    return best;
   }
 
   findNearestForestTiles(cx: number, cy: number, maxR = 14, limit = 4): Vec2[] {
@@ -322,6 +379,11 @@ export class GameSimulation {
       if (!nearMtn) return false;
     }
 
+    // Dock must be placed on land adjacent to water
+    if (type === 'dock' && !this.isWaterAdjacent(tx, ty, size)) {
+      return false;
+    }
+
     // Overlap check with existing buildings
     for (const b of this.buildings.values()) {
       const overlap =
@@ -358,8 +420,8 @@ export class GameSimulation {
       if (farmCount >= MAX_FARMS_PER_CITY) return false;
     }
 
-    // Territory check: must build inside own territory unless City or Fort or Tower (near own territory)
-    if (!ignoreTerritory && ownerId && type !== 'city' && type !== 'mine' && type !== 'oil_well') {
+    // Territory check: must build inside own territory unless City, Mine, Oil Well, or Dock (near coast)
+    if (!ignoreTerritory && ownerId && type !== 'city' && type !== 'mine' && type !== 'oil_well' && type !== 'dock') {
       const tOwner = this.territory[ty * MAP_WIDTH + tx];
       if (tOwner !== ownerId) return false;
     }
@@ -523,7 +585,7 @@ export class GameSimulation {
   }
 
   // ===== A* Pathfinding on 36x24 grid =====
-  findPath(startX: number, startY: number, goalX: number, goalY: number, flying = false): Vec2[] {
+  findPath(startX: number, startY: number, goalX: number, goalY: number, flying = false, isNaval = false): Vec2[] {
     const sx = clamp(Math.floor(startX), 0, MAP_WIDTH - 1);
     const sy = clamp(Math.floor(startY), 0, MAP_HEIGHT - 1);
     const gx = clamp(Math.floor(goalX), 0, MAP_WIDTH - 1);
@@ -581,10 +643,10 @@ export class GameSimulation {
         const nk = key(nx, ny);
         if (closed[nk]) continue;
         const isGoal = nx === gx && ny === gy;
-        if (!this.isWalkable(nx, ny, false) && !isGoal) continue;
-        // Avoid cutting diagonally across water
+        if (!this.isWalkable(nx, ny, false, isNaval) && !(isGoal && !isNaval)) continue;
+        // Avoid cutting diagonally across impassable corners
         if (dx !== 0 && dy !== 0) {
-          if (!this.isWalkable(cur.x + dx, cur.y, false) || !this.isWalkable(cur.x, cur.y + dy, false)) {
+          if (!this.isWalkable(cur.x + dx, cur.y, false, isNaval) || !this.isWalkable(cur.x, cur.y + dy, false, isNaval)) {
             continue;
           }
         }
@@ -630,7 +692,7 @@ export class GameSimulation {
           u.state = 'move';
           u.targetId = undefined;
           u.targetPos = { x: tx, y: ty };
-          u.path = this.findPath(u.x, u.y, tx, ty, Boolean(def.isFlying));
+          u.path = this.findPath(u.x, u.y, tx, ty, Boolean(def.isFlying), Boolean(def.isNaval));
         }
         return null;
       }
@@ -645,7 +707,7 @@ export class GameSimulation {
           u.state = 'move';
           u.targetId = undefined;
           u.targetPos = { x: tx, y: ty };
-          u.path = this.findPath(u.x, u.y, tx, ty, Boolean(def.isFlying));
+          u.path = this.findPath(u.x, u.y, tx, ty, Boolean(def.isFlying), Boolean(def.isNaval));
         }
         return null;
       }
@@ -673,7 +735,7 @@ export class GameSimulation {
           u.state = 'attack';
           u.targetId = msg.targetId;
           u.targetPos = goal;
-          u.path = this.findPath(u.x, u.y, goal.x, goal.y, Boolean(UNITS[u.type].isFlying));
+          u.path = this.findPath(u.x, u.y, goal.x, goal.y, Boolean(UNITS[u.type].isFlying), Boolean(UNITS[u.type].isNaval));
         }
         return null;
       }
@@ -764,6 +826,46 @@ export class GameSimulation {
           u.y = clamp(bc.y + Math.sin(angle) * (b.size * 0.75 + 0.6), 0.5, MAP_HEIGHT - 0.5);
         }
         b.garrisonIds = [];
+        return null;
+      }
+
+      case 'cmd_embark': {
+        const ship = this.units.get(msg.shipId);
+        if (!ship || ship.ownerId !== playerId || ship.type !== 'transport_ship') return 'Invalid Transport Ship';
+        const maxP = UNITS.transport_ship.maxPassengers ?? 6;
+        if (!ship.passengerIds) ship.passengerIds = [];
+        for (const uid of msg.unitIds) {
+          if (ship.passengerIds.length >= maxP) break;
+          const u = this.units.get(uid);
+          if (!u || u.ownerId !== playerId || u.garrisonedIn || u.type === 'caravan') continue;
+          const uDef = UNITS[u.type];
+          if (uDef.isFlying || uDef.isNaval) continue;
+          if (dist(u.x, u.y, ship.x, ship.y) <= 3.8) {
+            u.garrisonedIn = ship.id;
+            u.state = 'idle';
+            u.path = undefined;
+            ship.passengerIds.push(u.id);
+          }
+        }
+        return null;
+      }
+
+      case 'cmd_disembark': {
+        const ship = this.units.get(msg.shipId);
+        if (!ship || ship.ownerId !== playerId || ship.type !== 'transport_ship') return 'Invalid Transport Ship';
+        if (!ship.passengerIds || ship.passengerIds.length === 0) return null;
+        const land = this.findNearestLandTile(ship.x, ship.y, 4);
+        if (!land) return 'Move closer to shore to disembark';
+        let i = 0;
+        for (const uid of ship.passengerIds) {
+          const u = this.units.get(uid);
+          if (!u) continue;
+          u.garrisonedIn = undefined;
+          const jitterAngle = (i++ / Math.max(1, ship.passengerIds.length)) * Math.PI * 2;
+          u.x = clamp(land.x + Math.cos(jitterAngle) * 0.28, 0.5, MAP_WIDTH - 0.5);
+          u.y = clamp(land.y + Math.sin(jitterAngle) * 0.28, 0.5, MAP_HEIGHT - 0.5);
+        }
+        ship.passengerIds = [];
         return null;
       }
 
@@ -1213,6 +1315,14 @@ export class GameSimulation {
     if (u.garrisonedIn) {
       const b = this.buildings.get(u.garrisonedIn);
       if (b) b.garrisonIds = b.garrisonIds.filter((id) => id !== u.id);
+      const s = this.units.get(u.garrisonedIn);
+      if (s?.passengerIds) s.passengerIds = s.passengerIds.filter((id) => id !== u.id);
+    }
+    if (u.passengerIds && u.passengerIds.length > 0) {
+      for (const pid of u.passengerIds) {
+        this.units.delete(pid);
+      }
+      u.passengerIds = [];
     }
     this.units.delete(u.id);
   }
@@ -1400,9 +1510,17 @@ export class GameSimulation {
         this.pushEvent({ kind: 'floating_text', x: bc.x, y: bc.y - 0.5, text: '+Scholar', color: '#38bdf8', ownerId: owner.id });
         return;
       }
-      const spawnAngle = Math.random() * Math.PI * 2;
-      const sx = clamp(bc.x + Math.cos(spawnAngle) * (b.size * 0.65 + 0.5), 0.5, MAP_WIDTH - 0.5);
-      const sy = clamp(bc.y + Math.sin(spawnAngle) * (b.size * 0.65 + 0.5), 0.5, MAP_HEIGHT - 0.5);
+      let sx: number;
+      let sy: number;
+      if (UNITS[uType].isNaval) {
+        const wt = this.findNearestWaterTile(bc.x, bc.y, 4);
+        sx = wt ? wt.x : bc.x;
+        sy = wt ? wt.y : bc.y;
+      } else {
+        const spawnAngle = Math.random() * Math.PI * 2;
+        sx = clamp(bc.x + Math.cos(spawnAngle) * (b.size * 0.65 + 0.5), 0.5, MAP_WIDTH - 0.5);
+        sy = clamp(bc.y + Math.sin(spawnAngle) * (b.size * 0.65 + 0.5), 0.5, MAP_HEIGHT - 0.5);
+      }
       const u = this.spawnUnit(owner.id, uType, sx, sy);
       if (uType === 'caravan') {
         owner.caravansBuilt++;
@@ -1435,7 +1553,7 @@ export class GameSimulation {
 
   private updateUnitAttrition(u: UnitState, owner: PlayerState, dt: number) {
     const def = UNITS[u.type];
-    if (!def.isCombat || def.isFlying) {
+    if (!def.isCombat || def.isFlying || def.isNaval) {
       u.attritionActive = false;
       u.supplied = true;
       return;
@@ -1725,7 +1843,7 @@ export class GameSimulation {
         }
       } else {
         if (!u.path || u.path.length === 0 || this.tick % 12 === 0) {
-          u.path = this.findPath(u.x, u.y, pos.x, pos.y, false);
+          u.path = this.findPath(u.x, u.y, pos.x, pos.y, false, Boolean(def.isNaval));
         }
         this.moveAlongPath(u, pos, def.speed, dt);
       }
@@ -1806,7 +1924,7 @@ export class GameSimulation {
           }
         }
       }
-      const evKind = u.type === 'siege' ? 'cannon_boom' : u.type === 'ranged' ? (owner.age >= 3 ? 'musket_shot' : 'arrow_shot') : owner.age >= 3 && u.type === 'light_infantry' ? 'musket_shot' : 'melee_hit';
+      const evKind = u.type === 'siege' || u.type === 'warship' ? 'cannon_boom' : u.type === 'ranged' ? (owner.age >= 3 ? 'musket_shot' : 'arrow_shot') : owner.age >= 3 && u.type === 'light_infantry' ? 'musket_shot' : 'melee_hit';
       this.pushEvent({ kind: evKind, x: u.x, y: u.y, tx: tu.x, ty: tu.y, ownerId: owner.id });
     } else if (tb) {
       const mult = def.counters.building ?? 1.0;
