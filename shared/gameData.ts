@@ -28,6 +28,10 @@ export const RECONNECT_WINDOW_MS = 60_000;
 export const MAX_FARMS_PER_CITY = 5;
 export const MAX_SCHOLARS_PER_UNIVERSITY = 7;
 
+// Develop-branch testing flag: makes builds, training, research & age-ups free and fast.
+// Flip to false before merging into main for balanced LAN play.
+export const DEV_FREE_FAST_UPGRADES = true;
+
 export const RESOURCE_IDS: ResourceId[] = ['food', 'timber', 'metal', 'oil', 'wealth', 'knowledge'];
 export const TRADE_RESOURCES: TradeResourceId[] = ['food', 'timber', 'metal', 'oil'];
 
@@ -430,7 +434,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     vision: 3,
     popBonus: 0,
     trains: [],
-    specialTechs: ['sawmill_1', 'sawmill_2', 'construction_1', 'construction_2'],
+    specialTechs: ['sawmill_1', 'sawmill_2', 'sawmill_3', 'construction_1', 'construction_2', 'construction_3'],
     economic: true,
     maxGarrison: 0,
     description: '+25% Timber yield. Unlocks Construction HP upgrades.',
@@ -451,7 +455,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     vision: 3,
     popBonus: 0,
     trains: [],
-    specialTechs: ['forging_1', 'forging_2', 'supply_1', 'supply_2'],
+    specialTechs: ['forging_1', 'forging_2', 'forging_3', 'supply_1', 'supply_2', 'supply_3'],
     economic: true,
     maxGarrison: 0,
     description: '+25% Metal yield. Unlocks Forging & Supply upgrades.',
@@ -535,7 +539,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     vision: 4,
     popBonus: 0,
     trains: [],
-    specialTechs: [],
+    specialTechs: ['literacy_1', 'printing_press_2', 'scientific_method_3', 'institutional_4', 'supercomputers_5'],
     economic: true,
     maxGarrison: 0,
     description: 'Researches Age-Up & 4 tech tracks (Military/Civic/Commerce/Science).',
@@ -641,7 +645,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     vision: 6,
     popBonus: 0,
     trains: [],
-    specialTechs: ['attrition_1', 'attrition_2'],
+    specialTechs: ['attrition_1', 'attrition_2', 'attrition_3', 'attrition_4'],
     economic: false,
     maxGarrison: 0,
     description: 'Defensive tower. Upgrades enemy territory Attrition damage.',
@@ -662,7 +666,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     vision: 7,
     popBonus: 4,
     trains: [],
-    specialTechs: [],
+    specialTechs: ['fortification_1', 'bombardment_2', 'strategic_reserves_3', 'strategy_1', 'strategy_2'],
     economic: false,
     maxGarrison: 8,
     description: 'Heavy garrisonable stronghold protecting borders & chokepoints.',
@@ -683,7 +687,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     vision: 6,
     popBonus: 2,
     trains: ['warship', 'transport_ship'],
-    specialTechs: [],
+    specialTechs: ['navigation_1', 'shipwright_2', 'armada_3'],
     economic: true,
     maxGarrison: 0,
     description: 'Coastal port adjacent to water. Trains Warships & Transport Ships.',
@@ -1137,19 +1141,41 @@ export const SPECIAL_TECHS: Record<string, SpecialTechDef> = {
   // Lumber Mill
   sawmill_1: { id: 'sawmill_1', building: 'lumber_mill', name: 'Water Saw', cost: { timber: 80, metal: 40 }, duration: 12, minAge: 2, summary: '+25% Timber income' },
   sawmill_2: { id: 'sawmill_2', building: 'lumber_mill', name: 'Steam Mill', cost: { metal: 120, oil: 60 }, duration: 16, requires: 'sawmill_1', minAge: 5, summary: '+35% Timber income' },
+  sawmill_3: { id: 'sawmill_3', building: 'lumber_mill', name: 'Papermill', cost: { metal: 180, oil: 110, knowledge: 140 }, duration: 18, requires: 'sawmill_2', minAge: 6, summary: '+50% Timber income' },
   construction_1: { id: 'construction_1', building: 'lumber_mill', name: 'Masonry', cost: { timber: 90, metal: 50 }, duration: 14, minAge: 2, summary: '+25% Building HP' },
   construction_2: { id: 'construction_2', building: 'lumber_mill', name: 'Reinforced Steel', cost: { metal: 160, oil: 80 }, duration: 18, requires: 'construction_1', minAge: 5, summary: '+35% Building HP' },
+  construction_3: { id: 'construction_3', building: 'lumber_mill', name: 'Engineering', cost: { metal: 220, oil: 140, knowledge: 160 }, duration: 20, requires: 'construction_2', minAge: 6, summary: '+45% Building HP' },
   // Smelter
   forging_1: { id: 'forging_1', building: 'smelter', name: 'Blast Furnace', cost: { timber: 80, metal: 60 }, duration: 12, minAge: 2, summary: '+25% Metal income' },
   forging_2: { id: 'forging_2', building: 'smelter', name: 'Bessemer Process', cost: { metal: 140, oil: 80 }, duration: 16, requires: 'forging_1', minAge: 5, summary: '+35% Metal income' },
+  forging_3: { id: 'forging_3', building: 'smelter', name: 'Steel', cost: { metal: 200, oil: 120, knowledge: 150 }, duration: 18, requires: 'forging_2', minAge: 6, summary: '+50% Metal income' },
   supply_1: { id: 'supply_1', building: 'smelter', name: 'Field Rations', cost: { food: 100, metal: 60 }, duration: 14, minAge: 2, summary: '+35% Supply Wagon radius' },
   supply_2: { id: 'supply_2', building: 'smelter', name: 'Air Logistics', cost: { oil: 120, knowledge: 140 }, duration: 18, requires: 'supply_1', minAge: 5, summary: '-50% attrition taken' },
+  supply_3: { id: 'supply_3', building: 'smelter', name: 'Logistics', cost: { oil: 180, knowledge: 220 }, duration: 20, requires: 'supply_2', minAge: 6, summary: '-75% attrition taken' },
   // Refinery
   cracking_1: { id: 'cracking_1', building: 'refinery', name: 'Thermal Cracking', cost: { metal: 130, oil: 100 }, duration: 15, minAge: 5, summary: '+30% Oil output' },
   cracking_2: { id: 'cracking_2', building: 'refinery', name: 'Catalytic Flow', cost: { oil: 180, knowledge: 180 }, duration: 18, requires: 'cracking_1', minAge: 6, summary: '+40% Oil output' },
-  // Tower
+  // University (classic Rise of Nations Knowledge track)
+  literacy_1: { id: 'literacy_1', building: 'university', name: 'Literacy', cost: { food: 80, wealth: 60 }, duration: 12, minAge: 1, summary: '+25% Knowledge output' },
+  printing_press_2: { id: 'printing_press_2', building: 'university', name: 'Printing Press', cost: { timber: 120, wealth: 100 }, duration: 15, requires: 'literacy_1', minAge: 2, summary: '+30% Knowledge output' },
+  scientific_method_3: { id: 'scientific_method_3', building: 'university', name: 'Scientific Method', cost: { wealth: 160, knowledge: 140 }, duration: 18, requires: 'printing_press_2', minAge: 4, summary: '+35% Knowledge output' },
+  institutional_4: { id: 'institutional_4', building: 'university', name: 'Institutional Research', cost: { oil: 120, knowledge: 220 }, duration: 20, requires: 'scientific_method_3', minAge: 5, summary: '+45% Knowledge output' },
+  supercomputers_5: { id: 'supercomputers_5', building: 'university', name: 'Supercomputers', cost: { oil: 220, knowledge: 340 }, duration: 22, requires: 'institutional_4', minAge: 7, summary: '+60% Knowledge output' },
+  // Tower (Attrition / Patriotism)
   attrition_1: { id: 'attrition_1', building: 'tower', name: 'Scorched Earth', cost: { timber: 70, wealth: 50 }, duration: 12, minAge: 0, summary: '+50% enemy attrition dmg' },
   attrition_2: { id: 'attrition_2', building: 'tower', name: 'Total Defense', cost: { metal: 120, knowledge: 120 }, duration: 16, requires: 'attrition_1', minAge: 3, summary: '+100% enemy attrition dmg' },
+  attrition_3: { id: 'attrition_3', building: 'tower', name: 'Patriotism', cost: { wealth: 160, knowledge: 160 }, duration: 18, requires: 'attrition_2', minAge: 4, summary: '+150% enemy attrition dmg' },
+  attrition_4: { id: 'attrition_4', building: 'tower', name: 'Nationalism', cost: { oil: 140, knowledge: 240 }, duration: 20, requires: 'attrition_3', minAge: 6, summary: '+220% enemy attrition dmg' },
+  // Fort (Fortification & Strategy)
+  fortification_1: { id: 'fortification_1', building: 'fort', name: 'Fortification', cost: { timber: 100, metal: 80 }, duration: 14, minAge: 1, summary: '+35% Fort & Tower HP' },
+  bombardment_2: { id: 'bombardment_2', building: 'fort', name: 'Bombardment', cost: { metal: 150, wealth: 110 }, duration: 16, requires: 'fortification_1', minAge: 3, summary: '+30% Fort attack dmg' },
+  strategic_reserves_3: { id: 'strategic_reserves_3', building: 'fort', name: 'Strategic Reserves', cost: { oil: 130, metal: 180 }, duration: 18, requires: 'bombardment_2', minAge: 5, summary: '+45% Fort & Tower HP' },
+  strategy_1: { id: 'strategy_1', building: 'fort', name: 'Tactics', cost: { wealth: 110, knowledge: 90 }, duration: 14, minAge: 2, summary: '+1 Fort & Tower range' },
+  strategy_2: { id: 'strategy_2', building: 'fort', name: 'Operations', cost: { oil: 110, knowledge: 180 }, duration: 18, requires: 'strategy_1', minAge: 5, summary: '+1 Fort & Tower range' },
+  // Dock (Naval upgrades)
+  navigation_1: { id: 'navigation_1', building: 'dock', name: 'Compass', cost: { timber: 80, wealth: 60 }, duration: 12, minAge: 1, summary: '+20% Ship HP & speed' },
+  shipwright_2: { id: 'shipwright_2', building: 'dock', name: 'Drydock', cost: { timber: 140, metal: 100 }, duration: 15, requires: 'navigation_1', minAge: 3, summary: '+30% Ship HP & attack' },
+  armada_3: { id: 'armada_3', building: 'dock', name: 'Steam Turbines', cost: { metal: 180, oil: 120 }, duration: 18, requires: 'shipwright_2', minAge: 5, summary: '+35% Ship HP, speed & atk' },
 };
 
 export const FUTURE_TECH_COST: PartialResourceBag = { knowledge: 600, oil: 250, wealth: 300 };

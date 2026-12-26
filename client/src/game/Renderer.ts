@@ -1,4 +1,4 @@
-import { AGES, MAP_HEIGHT, MAP_WIDTH, NATIONS, TILE_PX, BUILDINGS, UNITS, canAfford } from '../../../shared/gameData';
+import { AGES, DEV_FREE_FAST_UPGRADES, MAP_HEIGHT, MAP_WIDTH, NATIONS, TILE_PX, BUILDINGS, UNITS, canAfford } from '../../../shared/gameData';
 import type {
   BuildingState,
   BuildingType,
@@ -135,7 +135,7 @@ export class GameRenderer {
   public boxSelect: { x0: number; y0: number; x1: number; y1: number } | null = null;
   public holdRing: { x: number; y: number; progress: number } | null = null;
   public buildMode: { type: BuildingType; hoverTx: number; hoverTy: number; issue?: string | null; hint?: string | null; labelWidth?: number } | null = null;
-  public targetMode: { kind: 'missile_cruise' | 'missile_nuke' | 'air_strike'; hoverX: number; hoverY: number } | null = null;
+  public targetMode: { kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'attack_move'; hoverX: number; hoverY: number } | null = null;
 
   private shakeMag = 0;
   private whiteoutAlpha = 0;
@@ -306,13 +306,24 @@ export class GameRenderer {
     return this.snapshot;
   }
 
+  getResumableBuildProject(type: BuildingType, tx: number, ty: number): BuildingState | undefined {
+    const playerId = this.myPlayerId;
+    if (!playerId || !this.snapshot) return undefined;
+    return this.snapshot.buildings.find((building) =>
+      building.ownerId === playerId && !building.built && building.type === type &&
+      tx >= building.tx && tx < building.tx + building.size &&
+      ty >= building.ty && ty < building.ty + building.size,
+    );
+  }
+
   getBuildPlacementIssue(type: BuildingType, tx: number, ty: number): string | null {
     const map = this.mapData;
     const snapshot = this.snapshot;
     const player = snapshot?.players.find((candidate) => candidate.id === this.myPlayerId);
     if (!map || !snapshot || !player) return 'Waiting for game state';
     const def = BUILDINGS[type];
-    if (player.age < def.minAge) return `Requires ${AGES[def.minAge].name} Age`;
+    if (this.getResumableBuildProject(type, tx, ty)) return null;
+    if (!DEV_FREE_FAST_UPGRADES && player.age < def.minAge) return `Requires ${AGES[def.minAge].name} Age`;
     if (type === 'wonder' && !snapshot.wonderVictory) return 'Wonder victory is disabled';
     if (tx < 0 || ty < 0 || tx + def.size > map.width || ty + def.size > map.height) return 'Outside the map';
 
@@ -391,7 +402,7 @@ export class GameRenderer {
     const nation = NATIONS[player.nation];
     if ((type === 'library' || type === 'university') && cost.timber) cost.timber = Math.round(cost.timber * nation.libUniTimberMult);
     if (type === 'farm' && cost.timber) cost.timber = Math.round(cost.timber * nation.farmTimberMult);
-    if (!canAfford(player.resources, cost)) return 'Not enough resources';
+    if (!DEV_FREE_FAST_UPGRADES && !canAfford(player.resources, cost)) return 'Not enough resources';
     return null;
   }
 
@@ -914,6 +925,31 @@ export class GameRenderer {
       const minY = Math.max(0, Math.floor((this.camera.y - vh / (2 * this.camera.zoom)) / TILE_PX) - 1);
       const maxY = Math.min(mapH - 1, Math.ceil((this.camera.y + vh / (2 * this.camera.zoom)) / TILE_PX) + 1);
 
+      // Lightweight animated water wave crests & sunlight glints (visible water tiles only)
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.24)';
+      ctx.lineWidth = 1.4;
+      for (let y = minY; y <= maxY; y++) {
+        for (let x = minX; x <= maxX; x++) {
+          if (this.mapData.tiles[y * mapW + x] !== 'water') continue;
+          const phase = timeSec * 1.6 + x * 0.85 + y * 0.6;
+          const drift = Math.sin(phase) * 5;
+          const px = x * TILE_PX + 10 + drift;
+          const py = y * TILE_PX + 16 + Math.cos(phase * 0.7) * 3;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.quadraticCurveTo(px + 9, py - 2.6, px + 18, py);
+          ctx.stroke();
+          if (((x * 7 + y * 13) & 3) === 0) {
+            const gx = x * TILE_PX + 28 - drift * 0.7;
+            const gy = y * TILE_PX + 34;
+            ctx.beginPath();
+            ctx.moveTo(gx, gy);
+            ctx.lineTo(gx + 10, gy);
+            ctx.stroke();
+          }
+        }
+      }
+
       // Territory color and borders stay underneath depth-sorted world objects.
       for (let y = minY; y <= maxY; y++) {
         for (let x = minX; x <= maxX; x++) {
@@ -1080,6 +1116,28 @@ export class GameRenderer {
               ctx.fillText(`⚒ ${Math.round(pct * 100)}%`, px + pw * 0.5, py - 12);
             }
           }
+          if (b.built && (b.type === 'farm' || b.type === 'woodcutter' || b.type === 'mine' || b.type === 'oil_well')) {
+            const bcx = b.tx + b.size * 0.5;
+            const bcy = b.ty + b.size * 0.5;
+            let workers = 0;
+            for (const iuCheck of this.interpUnits.values()) {
+              const su = iuCheck.state;
+              if (su.ownerId === b.ownerId && su.type === 'citizen' && su.state === 'gather' && Math.hypot(iuCheck.x - bcx, iuCheck.y - bcy) <= 1.85) {
+                workers++;
+              }
+            }
+            if (workers > 0) {
+              ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+              ctx.fillRect(px + 2, py + 2, 24, 13);
+              ctx.strokeStyle = '#fbbf24';
+              ctx.lineWidth = 1;
+              ctx.strokeRect(px + 2, py + 2, 24, 13);
+              ctx.fillStyle = '#fef3c7';
+              ctx.font = 'bold 9px sans-serif';
+              ctx.textAlign = 'center';
+              ctx.fillText(`👷${workers}`, px + 14, py + 11.5);
+            }
+          }
           if (b.built && b.queue.length > 0) {
             const itemProd = b.queue[0];
             const prodPct = Math.max(0, Math.min(1, itemProd.progress / Math.max(0.01, itemProd.duration)));
@@ -1098,9 +1156,31 @@ export class GameRenderer {
         if (iu.x < minX - 1 || iu.x > maxX + 1 || iu.y < minY - 1 || iu.y > maxY + 1) continue;
         const player = this.playerById.get(iu.state.ownerId);
         if (!player) continue;
+        const isNaval = iu.state.type === 'warship' || iu.state.type === 'transport_ship';
+        const ux = iu.x * TILE_PX;
+        let uy = iu.y * TILE_PX;
+        if (isNaval) {
+          const speed = Math.hypot(iu.state.vx, iu.state.vy);
+          uy += Math.sin(timeSec * 3.2 + iu.x * 0.9) * 1.6;
+          if (speed > 0.15) {
+            const ang = iu.state.facing || Math.atan2(iu.state.vy, iu.state.vx);
+            ctx.save();
+            ctx.translate(ux, uy + 4);
+            ctx.rotate(ang);
+            ctx.strokeStyle = 'rgba(224, 242, 254, 0.58)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(-6, 0);
+            ctx.lineTo(-24 - Math.sin(timeSec * 8) * 3, -9);
+            ctx.moveTo(-6, 0);
+            ctx.lineTo(-24 - Math.cos(timeSec * 8) * 3, 9);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
         drawUnitSprite(
           ctx, iu.state, player.age, player.color,
-          iu.x * TILE_PX, iu.y * TILE_PX,
+          ux, uy,
           timeSec, this.selectedUnitIds.has(iu.state.id), gameAssets,
         );
       }
@@ -1215,9 +1295,10 @@ export class GameRenderer {
     if (this.targetMode) {
       const px = this.targetMode.hoverX * TILE_PX;
       const py = this.targetMode.hoverY * TILE_PX;
-      const rad = this.targetMode.kind === 'missile_nuke' ? 4.8 * TILE_PX : 2.2 * TILE_PX;
-      ctx.strokeStyle = '#ef4444';
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.16)';
+      const rad = this.targetMode.kind === 'missile_nuke' ? 4.8 * TILE_PX : this.targetMode.kind === 'attack_move' ? 1.2 * TILE_PX : 2.2 * TILE_PX;
+      const attackMove = this.targetMode.kind === 'attack_move';
+      ctx.strokeStyle = attackMove ? '#f59e0b' : '#ef4444';
+      ctx.fillStyle = attackMove ? 'rgba(245, 158, 11, 0.16)' : 'rgba(239, 68, 68, 0.16)';
       ctx.lineWidth = 2.5;
       ctx.beginPath(); ctx.arc(px, py, rad, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }

@@ -46,35 +46,85 @@ function loadSettings(): AudioSettingsState {
   return { muted: false, musicVolume: 0.45, sfxVolume: 0.65 };
 }
 
-// Era-progressive musical profiles ("developing times, rising times")
+// Grand, traditional era-authentic musical profiles ("developing times, rising times")
 interface EraMusicProfile {
   stepMs: number;
   droneFreq: number;
   droneCutoff: number;
   melody: number[];
   bass: number[];
+  chords: number[][]; // warm sustained choir/string chord voicings per era
   timbreOverride?: 'lyre' | 'oud' | 'brass' | 'flute';
   percussionDensity: number;
   brassPad: boolean;
+  reverbWet: number;
 }
 
 const ERA_PROFILES: EraMusicProfile[] = [
-  // 0: Ancient — open modal, slow wooden/lyre pulse
-  { stepMs: 300, droneFreq: 73.42, droneCutoff: 150, melody: [293.66, 329.63, 392.0, 440.0, 587.33], bass: [73.42, 73.42, 98.0, 110.0], percussionDensity: 0.15, brassPad: false },
-  // 1: Classical — noble Dorian theme
-  { stepMs: 280, droneFreq: 73.42, droneCutoff: 175, melody: [293.66, 329.63, 349.23, 440.0, 493.88, 587.33], bass: [146.83, 130.81, 146.83, 110.0], percussionDensity: 0.25, brassPad: false },
-  // 2: Medieval — heroic fifths & frame drum
-  { stepMs: 260, droneFreq: 82.41, droneCutoff: 200, melody: [329.63, 392.0, 440.0, 493.88, 587.33, 659.25], bass: [164.81, 146.83, 130.81, 146.83], percussionDensity: 0.4, brassPad: false },
-  // 3: Gunpowder — martial rising brass & timpani
-  { stepMs: 242, droneFreq: 87.31, droneCutoff: 225, melody: [349.23, 440.0, 523.25, 587.33, 659.25], bass: [174.61, 164.81, 146.83, 130.81], timbreOverride: 'brass', percussionDensity: 0.55, brassPad: true },
-  // 4: Enlightenment — regal baroque arpeggio & horns
-  { stepMs: 228, droneFreq: 98.0, droneCutoff: 250, melody: [392.0, 440.0, 493.88, 587.33, 659.25, 783.99], bass: [196.0, 146.83, 164.81, 130.81], percussionDensity: 0.6, brassPad: true },
-  // 5: Industrial — driving march, iron pulse
-  { stepMs: 210, droneFreq: 73.42, droneCutoff: 290, melody: [293.66, 349.23, 440.0, 523.25, 587.33, 698.46], bass: [146.83, 146.83, 130.81, 164.81], timbreOverride: 'brass', percussionDensity: 0.8, brassPad: true },
-  // 6: Modern — dramatic cinematic minor ostinato
-  { stepMs: 196, droneFreq: 65.41, droneCutoff: 320, melody: [261.63, 311.13, 392.0, 466.16, 523.25, 622.25], bass: [130.81, 130.81, 116.54, 155.56], timbreOverride: 'brass', percussionDensity: 0.9, brassPad: true },
-  // 7: Information — high-tension pulsing synth brass
-  { stepMs: 184, droneFreq: 65.41, droneCutoff: 380, melody: [261.63, 293.66, 392.0, 440.0, 523.25, 659.25, 783.99], bass: [130.81, 116.54, 103.83, 155.56], timbreOverride: 'brass', percussionDensity: 1.0, brassPad: true },
+  // 0: Ancient — open modal lyre/oud & deep temple drone in D Dorian
+  {
+    stepMs: 360, droneFreq: 73.42, droneCutoff: 190,
+    melody: [293.66, 329.63, 392.0, 440.0, 587.33, 440.0, 392.0],
+    bass: [73.42, 73.42, 110.0, 98.0],
+    chords: [[146.83, 220.0, 293.66], [130.81, 196.0, 261.63], [146.83, 220.0, 349.23], [110.0, 164.81, 220.0]],
+    percussionDensity: 0.25, brassPad: false, reverbWet: 0.34,
+  },
+  // 1: Classical — noble Hellenic/Roman fifths & warm strings
+  {
+    stepMs: 320, droneFreq: 73.42, droneCutoff: 220,
+    melody: [293.66, 349.23, 440.0, 493.88, 587.33, 523.25, 440.0],
+    bass: [146.83, 130.81, 146.83, 110.0],
+    chords: [[146.83, 220.0, 349.23], [130.81, 196.0, 329.63], [116.54, 174.61, 293.66], [110.0, 164.81, 261.63]],
+    percussionDensity: 0.35, brassPad: true, reverbWet: 0.36,
+  },
+  // 2: Medieval — cathedral fifths, frame drum & regal horn calls
+  {
+    stepMs: 295, droneFreq: 82.41, droneCutoff: 250,
+    melody: [329.63, 392.0, 440.0, 493.88, 587.33, 659.25, 493.88],
+    bass: [164.81, 146.83, 130.81, 146.83],
+    chords: [[164.81, 246.94, 329.63], [146.83, 220.0, 293.66], [130.81, 196.0, 261.63], [146.83, 220.0, 329.63]],
+    percussionDensity: 0.5, brassPad: true, reverbWet: 0.4,
+  },
+  // 3: Gunpowder — martial rising brass fanfare & deep timpani
+  {
+    stepMs: 270, droneFreq: 87.31, droneCutoff: 280,
+    melody: [349.23, 440.0, 523.25, 587.33, 659.25, 587.33],
+    bass: [174.61, 164.81, 146.83, 130.81],
+    chords: [[174.61, 261.63, 349.23], [164.81, 246.94, 329.63], [146.83, 220.0, 349.23], [130.81, 196.0, 329.63]],
+    timbreOverride: 'brass', percussionDensity: 0.65, brassPad: true, reverbWet: 0.35,
+  },
+  // 4: Enlightenment — regal baroque harmony & court horns
+  {
+    stepMs: 250, droneFreq: 98.0, droneCutoff: 300,
+    melody: [392.0, 440.0, 493.88, 587.33, 659.25, 783.99, 659.25],
+    bass: [196.0, 146.83, 164.81, 130.81],
+    chords: [[196.0, 246.94, 293.66, 392.0], [146.83, 220.0, 293.66], [164.81, 246.94, 329.63], [130.81, 196.0, 261.63]],
+    percussionDensity: 0.65, brassPad: true, reverbWet: 0.36,
+  },
+  // 5: Industrial — grand iron march, bold brass & driving drums
+  {
+    stepMs: 230, droneFreq: 73.42, droneCutoff: 330,
+    melody: [293.66, 349.23, 440.0, 523.25, 587.33, 698.46, 523.25],
+    bass: [146.83, 146.83, 130.81, 164.81],
+    chords: [[146.83, 220.0, 293.66], [130.81, 196.0, 293.66], [116.54, 174.61, 261.63], [164.81, 220.0, 329.63]],
+    timbreOverride: 'brass', percussionDensity: 0.85, brassPad: true, reverbWet: 0.3,
+  },
+  // 6: Modern — sweeping cinematic minor orchestral chords
+  {
+    stepMs: 214, droneFreq: 65.41, droneCutoff: 360,
+    melody: [261.63, 311.13, 392.0, 466.16, 523.25, 622.25, 523.25],
+    bass: [130.81, 130.81, 116.54, 155.56],
+    chords: [[130.81, 196.0, 311.13], [116.54, 174.61, 293.66], [103.83, 155.56, 261.63], [155.56, 233.08, 311.13]],
+    timbreOverride: 'brass', percussionDensity: 0.92, brassPad: true, reverbWet: 0.34,
+  },
+  // 7: Information — heroic high-horizon orchestral climax
+  {
+    stepMs: 200, droneFreq: 65.41, droneCutoff: 410,
+    melody: [261.63, 329.63, 392.0, 493.88, 523.25, 659.25, 783.99],
+    bass: [130.81, 146.83, 164.81, 196.0],
+    chords: [[130.81, 196.0, 329.63], [146.83, 220.0, 349.23], [164.81, 246.94, 392.0], [196.0, 293.66, 392.0]],
+    timbreOverride: 'brass', percussionDensity: 1.0, brassPad: true, reverbWet: 0.38,
+  },
 ];
 
 const URGENT_STRINGS = [220.0, 233.08, 220.0, 196.0];
@@ -93,6 +143,7 @@ export class AudioEngine {
   private peaceGain: GainNode | null = null;
   private warGain: GainNode | null = null;
   private alertGain: GainNode | null = null;
+  private hallSend: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private brownBuffer: AudioBuffer | null = null;
   private caravanLoopBuffer: AudioBuffer | null = null;
@@ -184,6 +235,23 @@ export class AudioEngine {
     this.peaceGain.connect(this.musicGain);
     this.warGain.connect(this.musicGain);
     this.alertGain.connect(this.musicGain);
+    // Gentle hall-delay bus for ceremonial space without heavy convolution buffers
+    const hallDelay = this.ctx.createDelay(1.0);
+    hallDelay.delayTime.value = 0.28;
+    const hallFeedback = this.ctx.createGain();
+    hallFeedback.gain.value = 0.32;
+    const hallFilter = this.ctx.createBiquadFilter();
+    hallFilter.type = 'lowpass';
+    hallFilter.frequency.value = 1400;
+    this.hallSend = this.ctx.createGain();
+    this.hallSend.gain.value = 0.35;
+    this.hallSend.connect(hallDelay);
+    hallDelay.connect(hallFilter);
+    hallFilter.connect(hallFeedback);
+    hallFeedback.connect(hallDelay);
+    hallFilter.connect(this.musicGain);
+    this.peaceGain.connect(this.hallSend);
+    this.warGain.connect(this.hallSend);
     this.musicGain.connect(this.masterGain);
     this.sfxGain.connect(this.masterGain);
     this.masterGain.connect(this.ctx.destination);
@@ -432,8 +500,22 @@ export class AudioEngine {
       const activeProfile = ERA_PROFILES[this.age] ?? ERA_PROFILES[0];
       const timbre = activeProfile.timbreOverride ?? NATIONS[this.nation]?.timbre ?? 'lyre';
 
-      // Rising era layer: evolves from modal lyre/oud to dramatic orchestral brass & pulse
+      // Update hall ambience wetness per era
+      if (this.hallSend) {
+        this.hallSend.gain.setTargetAtTime(activeProfile.reverbWet, now, 0.8);
+      }
+
+      // Rising era layer: layered ceremonial chords + traditional melody + era drums
       if (this.peaceGain) {
+        if (s % 8 === 0 && activeProfile.chords.length > 0) {
+          const chordIdx = Math.floor(s / 8) % activeProfile.chords.length;
+          const chord = activeProfile.chords[chordIdx];
+          const chordDur = (activeProfile.stepMs * 8) / 1000 * 1.15;
+          chord.forEach((freq, idx) => {
+            const type: OscillatorType = activeProfile.brassPad && idx === 0 ? 'sawtooth' : 'triangle';
+            this.musicTone(freq, freq, chordDur, type, activeProfile.brassPad ? 0.042 : 0.036, now + idx * 0.025, this.peaceGain!, 580 + this.age * 80);
+          });
+        }
         if (s % 3 === 0 && Math.random() < (this.age >= 3 ? 0.84 : 0.72)) {
           const freq = activeProfile.melody[(s * 2 + Math.floor(Math.random() * 2)) % activeProfile.melody.length];
           this.playNationPluck(freq, now, timbre, this.peaceGain, this.age >= 5 ? 0.19 : 0.16);
@@ -443,8 +525,8 @@ export class AudioEngine {
         }
         if (activeProfile.brassPad && s % 16 === 0) {
           const root = activeProfile.bass[0];
-          this.musicTone(root * 2, root * 2, 1.4, 'sawtooth', 0.06, now, this.peaceGain, 620 + this.age * 60);
-          this.musicTone(root * 3, root * 3, 1.3, 'sawtooth', 0.045, now + 0.04, this.peaceGain, 720 + this.age * 60);
+          this.musicTone(root * 2, root * 2, 1.5, 'sawtooth', 0.055, now, this.peaceGain, 640 + this.age * 60);
+          this.musicTone(root * 3, root * 3, 1.4, 'sawtooth', 0.04, now + 0.05, this.peaceGain, 740 + this.age * 60);
         }
       }
 

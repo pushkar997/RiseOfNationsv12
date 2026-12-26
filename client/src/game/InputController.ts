@@ -203,21 +203,21 @@ export class InputController {
       const w = this.renderer.screenToWorld(pos.x, pos.y);
       const tx = Math.floor(w.tx);
       const ty = Math.floor(w.ty);
-      const issue = this.renderer.getBuildPlacementIssue(this.renderer.buildMode.type, tx, ty);
-      const hint = this.getBuildHint(this.renderer.buildMode.type, tx, ty);
+      const buildType = this.renderer.buildMode.type;
+      const project = this.renderer.getResumableBuildProject(buildType, tx, ty);
+      const issue = this.renderer.getBuildPlacementIssue(buildType, tx, ty);
+      const hint = this.getBuildHint(buildType, tx, ty);
       this.renderer.buildMode.issue = issue;
       this.renderer.buildMode.hint = hint;
       this.renderer.buildMode.labelWidth = this.renderer.getBuildPreviewLabelWidth(issue ?? hint ?? 'Valid placement');
       this.updateBuildPreview(issue, hint, true);
       if (issue) return;
       const unitIds = Array.from(this.renderer.selectedUnitIds);
-      this.cb.send({
-        type: 'cmd_build',
-        unitIds,
-        buildingType: this.renderer.buildMode.type as BuildingType,
-        tx,
-        ty,
-      });
+      if (project) {
+        this.cb.send({ type: 'cmd_repair', unitIds, buildingId: project.id });
+      } else {
+        this.cb.send({ type: 'cmd_build', unitIds, buildingType: buildType, tx, ty });
+      }
       this.cb.onSfx('build_start');
       this.renderer.buildMode = null;
       this.cb.onBuildPlaced();
@@ -280,8 +280,9 @@ export class InputController {
       const w = this.renderer.screenToWorld(pos.x, pos.y);
       const tx = Math.floor(w.tx);
       const ty = Math.floor(w.ty);
-      this.renderer.buildMode.hoverTx = tx;
-      this.renderer.buildMode.hoverTy = ty;
+      const project = this.renderer.getResumableBuildProject(this.renderer.buildMode.type, tx, ty);
+      this.renderer.buildMode.hoverTx = project?.tx ?? tx;
+      this.renderer.buildMode.hoverTy = project?.ty ?? ty;
       const issue = this.renderer.getBuildPlacementIssue(this.renderer.buildMode.type, tx, ty);
       const hint = this.getBuildHint(this.renderer.buildMode.type, tx, ty);
       this.renderer.buildMode.issue = issue;
@@ -409,6 +410,8 @@ export class InputController {
   }
 
   private getBuildHint(type: BuildingType, tx: number, ty: number): string | null {
+    const project = this.renderer.getResumableBuildProject(type, tx, ty);
+    if (project) return `Resume ${project.id} · ${Math.round(project.buildProgress * 100)}%`;
     if (type === 'woodcutter') {
       const bonus = this.renderer.getWoodcutterForestBonusPercent(tx, ty);
       return bonus > 0 ? `Forest bonus +${bonus}% timber` : 'Move closer to forest for a timber bonus';
@@ -553,14 +556,31 @@ export class InputController {
       return;
     }
 
-    // 3. Own building hit -> repair or garrison
+    // 3. Own building hit -> repair, staff resource building, or garrison
     const ownBldg = snap.buildings.find(
       (b) => b.ownerId === pid && w.tx >= b.tx && w.tx <= b.tx + b.size && w.ty >= b.ty && w.ty <= b.ty + b.size,
     );
     if (ownBldg) {
+      const hasCitizenSelected = this.renderer.getInterpolatedUnits().some(
+        (iu) => unitIds.includes(iu.state.id) && iu.state.type === 'citizen',
+      );
       if (!ownBldg.built || ownBldg.hp < ownBldg.maxHp) {
         this.cb.send({ type: 'cmd_repair', unitIds, buildingId: ownBldg.id });
         this.cb.onSfx('build_start');
+      } else if (
+        hasCitizenSelected &&
+        (ownBldg.type === 'farm' || ownBldg.type === 'woodcutter' || ownBldg.type === 'mine' || ownBldg.type === 'oil_well')
+      ) {
+        const res: ResourceId =
+          ownBldg.type === 'farm' ? 'food' : ownBldg.type === 'woodcutter' ? 'timber' : ownBldg.type === 'mine' ? 'metal' : 'oil';
+        this.cb.send({
+          type: 'cmd_gather',
+          unitIds,
+          resource: res,
+          tx: Math.floor(ownBldg.tx + ownBldg.size * 0.5),
+          ty: Math.floor(ownBldg.ty + ownBldg.size * 0.5),
+        });
+        this.cb.onSfx('move_order');
       } else if (ownBldg.type === 'city' || ownBldg.type === 'fort') {
         this.cb.send({ type: 'cmd_garrison', unitIds, buildingId: ownBldg.id });
         this.cb.onSfx('move_order');

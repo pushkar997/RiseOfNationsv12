@@ -3,6 +3,7 @@ import {
   AGES,
   BUILDINGS,
   CRUISE_MISSILE_COST,
+  DEV_FREE_FAST_UPGRADES,
   NATIONS,
   NUKE_MISSILE_COST,
   RESOURCE_IDS,
@@ -31,7 +32,7 @@ interface CommandTrayProps {
   selectedBuildingId: string | null;
   activeBuildMode: BuildingType | null;
   onEnterBuildMode: (type: BuildingType | null) => void;
-  onEnterTargetMode: (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | null, siloId?: string) => void;
+  onEnterTargetMode: (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'attack_move' | null, siloId?: string) => void;
   onOpenTech: () => void;
   send: (msg: ClientMessage) => void;
 }
@@ -72,8 +73,12 @@ export function CommandTray({
   const selBuilding: BuildingState | undefined = selectedBuildingId
     ? snapshot.buildings.find((b) => b.id === selectedBuildingId)
     : undefined;
+  const selectedBuildingBuilderCount = selBuilding
+    ? snapshot.units.filter((unit) => unit.type === 'citizen' && unit.state === 'build' && unit.targetId === selBuilding.id).length
+    : 0;
 
   const hasCitizen = selUnits.some((u) => u.type === 'citizen');
+  const hasCombatUnit = selUnits.some((u) => UNITS[u.type].isCombat);
   const hasAircraft = selUnits.some((u) => u.type === 'fighter' || u.type === 'bomber');
   const singleCaravan = selUnits.length === 1 && selUnits[0].type === 'caravan' ? selUnits[0] : undefined;
   const singleTransport = selUnits.length === 1 && selUnits[0].type === 'transport_ship' ? selUnits[0] : undefined;
@@ -155,7 +160,10 @@ export function CommandTray({
                   Military
                 </button>
               </div>
-              <span className="text-[10px] text-stone-400">
+              <span className="text-[10px] text-stone-400 flex items-center gap-1.5">
+                {DEV_FREE_FAST_UPGRADES && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold text-[9px]">DEV: FREE & FAST</span>
+                )}
                 {activeBuildMode ? `Click map to place ${BUILDINGS[activeBuildMode].name}` : `${selUnits.length} unit(s) selected`}
               </span>
             </div>
@@ -164,8 +172,8 @@ export function CommandTray({
               {ALL_BUILD_TYPES.filter((t) => BUILDINGS[t].category === buildTab && (t !== 'wonder' || snapshot.wonderVictory)).map((t) => {
                 const def = BUILDINGS[t];
                 const cost = getBuildCost(t);
-                const locked = me.age < def.minAge;
-                const affordable = canAfford(me.resources, cost);
+                const locked = !DEV_FREE_FAST_UPGRADES && me.age < def.minAge;
+                const affordable = DEV_FREE_FAST_UPGRADES || canAfford(me.resources, cost);
                 const label = t === 'stable' && me.age >= 5 ? def.industrialName! : def.name;
                 return (
                   <button
@@ -195,6 +203,21 @@ export function CommandTray({
                 );
               })}
             </div>
+          </div>
+        )}
+
+        {hasCombatUnit && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-amber-200">{selUnits.filter((u) => UNITS[u.type].isCombat).length} combat unit(s)</span>
+            <button
+              onClick={() => {
+                audioEngine.play('ui_click');
+                onEnterTargetMode('attack_move');
+              }}
+              className="hud-btn px-4 py-2 rounded-xl text-amber-200 font-bold text-xs"
+            >
+              ⚔ Attack Move
+            </button>
           </div>
         )}
 
@@ -292,6 +315,10 @@ export function CommandTray({
                     {selBuilding.type === 'market' ? ` • Caravans ${me.caravanCount}/${me.caravanCap}` : ''}
                     {selBuilding.garrisonIds.length > 0 ? ` • Garrison ${selBuilding.garrisonIds.length}` : ''}
                   </div>
+                  <div className="text-[9px] text-stone-500 truncate" title={`Building ID ${selBuilding.id}`}>
+                    ID {selBuilding.id}
+                    {!selBuilding.built ? ` · Project ${Math.round(selBuilding.buildProgress * 100)}% · ${selectedBuildingBuilderCount} builder(s)` : ''}
+                  </div>
                 </div>
               </div>
 
@@ -366,9 +393,9 @@ export function CommandTray({
               {BUILDINGS[selBuilding.type].trains.map((ut) => {
                 const uDef = UNITS[ut];
                 const cost = ut === 'caravan' ? getCaravanCost(me.caravansBuilt) : uDef.cost;
-                const locked = me.age < uDef.minAge;
+                const locked = !DEV_FREE_FAST_UPGRADES && me.age < uDef.minAge;
                 const capBlocked = ut === 'caravan' ? me.caravanCount >= me.caravanCap : me.pop + uDef.popCost > me.popCap;
-                const canBuy = !locked && !capBlocked && canAfford(me.resources, cost);
+                const canBuy = DEV_FREE_FAST_UPGRADES ? !capBlocked : !locked && !capBlocked && canAfford(me.resources, cost);
                 const label = uDef.ageNames?.[me.age] ?? uDef.name;
                 return (
                   <button
@@ -392,9 +419,9 @@ export function CommandTray({
                 const tech = SPECIAL_TECHS[tid];
                 if (!tech) return null;
                 const owned = Boolean(me.techs.special[tid]);
-                const prereqMet = !tech.requires || Boolean(me.techs.special[tech.requires]);
-                const locked = me.age < tech.minAge || !prereqMet;
-                const canBuy = !owned && !locked && canAfford(me.resources, tech.cost);
+                const prereqMet = DEV_FREE_FAST_UPGRADES || !tech.requires || Boolean(me.techs.special[tech.requires]);
+                const locked = !DEV_FREE_FAST_UPGRADES && (me.age < tech.minAge || !prereqMet);
+                const canBuy = !owned && (DEV_FREE_FAST_UPGRADES || (!locked && canAfford(me.resources, tech.cost)));
                 if (owned) return null;
                 return (
                   <button
@@ -417,7 +444,7 @@ export function CommandTray({
               {selBuilding.type === 'missile_silo' && (
                 <>
                   <button
-                    disabled={!selBuilding.built || !canAfford(me.resources, CRUISE_MISSILE_COST)}
+                    disabled={!selBuilding.built || (!DEV_FREE_FAST_UPGRADES && !canAfford(me.resources, CRUISE_MISSILE_COST))}
                     onMouseEnter={() => setTooltip({ title: 'Cruise Missile', desc: 'Precision tactical strike.', cost: CRUISE_MISSILE_COST })}
                     onMouseLeave={() => setTooltip(null)}
                     onClick={() => {
@@ -429,7 +456,7 @@ export function CommandTray({
                     🚀 Cruise Strike
                   </button>
                   <button
-                    disabled={!selBuilding.built || !canAfford(me.resources, NUKE_MISSILE_COST)}
+                    disabled={!selBuilding.built || (!DEV_FREE_FAST_UPGRADES && !canAfford(me.resources, NUKE_MISSILE_COST))}
                     onMouseEnter={() => setTooltip({ title: 'Nuclear Strike', desc: 'Massive AoE devastation + shockwave.', cost: NUKE_MISSILE_COST })}
                     onMouseLeave={() => setTooltip(null)}
                     onClick={() => {

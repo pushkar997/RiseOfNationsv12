@@ -28,6 +28,9 @@ export function runBotAI(sim: GameSimulation) {
 
     const citizens = myUnits.filter((u) => u.type === 'citizen' && !u.garrisonedIn);
     const idleCitizens = citizens.filter((u) => u.state === 'idle');
+    const reservedBuilderIds = new Set<string>();
+
+    const nextBuilder = () => citizens.find((u) => u.state !== 'build' && !reservedBuilderIds.has(u.id));
 
     // 1. Train Citizens up to 7
     if (countU('citizen') < 7 && cap.queue.length === 0 && player.pop < player.popCap) {
@@ -37,10 +40,12 @@ export function runBotAI(sim: GameSimulation) {
     // 2. Build priority order
     const buildIfMissing = (type: BuildingType, maxCount: number): boolean => {
       if (player.age < BUILDINGS[type].minAge) return false;
-      if (countB(type) >= maxCount) return false;
-      const builder = idleCitizens[0] ?? citizens[0];
+      const unfinished = myBuildings.find((b) => b.type === type && !b.built);
+      if (!unfinished && countB(type) >= maxCount) return false;
+      if (unfinished && citizens.some((c) => c.state === 'build' && c.targetId === unfinished.id)) return true;
+      const builder = nextBuilder();
       if (!builder) return false;
-      const pos = findBuildTile(sim, player.id, cap.tx, cap.ty, type);
+      const pos = unfinished ? { x: unfinished.tx, y: unfinished.ty } : findBuildTile(sim, player.id, cap.tx, cap.ty, type);
       if (!pos) return false;
       const err = sim.handleCommand(player.id, {
         type: 'cmd_build',
@@ -49,6 +54,7 @@ export function runBotAI(sim: GameSimulation) {
         tx: pos.x,
         ty: pos.y,
       });
+      if (err === null) reservedBuilderIds.add(builder.id);
       return err === null;
     };
 
@@ -64,17 +70,22 @@ export function runBotAI(sim: GameSimulation) {
                       if (!buildIfMissing('granary', 1)) {
                         if (!buildIfMissing('stable', 1)) {
                           if (!buildIfMissing('siege_factory', 1)) {
+                            const secondCityProject = myBuildings.find((b) => b.type === 'city' && !b.built);
                             if (myCities.length < 2 && player.resources.timber >= 160 && player.resources.food >= 100) {
-                              const pos = findSecondCityTile(sim, player.id, cap.tx, cap.ty);
-                              const builder = idleCitizens[0] ?? citizens[0];
-                              if (pos && builder) {
-                                sim.handleCommand(player.id, {
+                              const pos = secondCityProject
+                                ? { x: secondCityProject.tx, y: secondCityProject.ty }
+                                : findSecondCityTile(sim, player.id, cap.tx, cap.ty);
+                              const builder = nextBuilder();
+                              const activeBuilder = secondCityProject && citizens.some((c) => c.state === 'build' && c.targetId === secondCityProject.id);
+                              if (pos && builder && !activeBuilder) {
+                                const err = sim.handleCommand(player.id, {
                                   type: 'cmd_build',
                                   unitIds: [builder.id],
                                   buildingType: 'city',
                                   tx: pos.x,
                                   ty: pos.y,
                                 });
+                                if (err === null) reservedBuilderIds.add(builder.id);
                               }
                             }
                           }
@@ -92,6 +103,9 @@ export function runBotAI(sim: GameSimulation) {
 
     // 3. Assign remaining idle citizens to gather
     for (const c of idleCitizens) {
+      // The idle list is captured before issuing build orders; don't immediately replace
+      // a new construction order with gathering on the same AI tick.
+      if (reservedBuilderIds.has(c.id)) continue;
       const node = findNearestResourceNode(sim, c.x, c.y, player.age >= 1 ? 'mountain' : 'forest');
       if (node) {
         sim.handleCommand(player.id, {
@@ -148,13 +162,36 @@ export function runBotAI(sim: GameSimulation) {
       sim.handleCommand(player.id, { type: 'cmd_train', buildingId: siegeF.id, unitType: ut });
     }
     const dock = myBuildings.find((b) => b.type === 'dock' && b.built);
-    if (dock && dock.queue.length === 0 && player.pop < player.popCap - 2 && countU('warship') < 2) {
-      sim.handleCommand(player.id, { type: 'cmd_train', buildingId: dock.id, unitType: 'warship' });
+    if (dock && dock.queue.length === 0 && player.pop < player.popCap - 2) {
+      if (countU('warship') < 3) {
+        sim.handleCommand(player.id, { type: 'cmd_train', buildingId: dock.id, unitType: 'warship' });
+      } else if (countU('transport_ship') < 1) {
+        sim.handleCommand(player.id, { type: 'cmd_train', buildingId: dock.id, unitType: 'transport_ship' });
+      }
     }
-    if (!dock && countB('dock') === 0 && citizens.length > 0) {
-      const dPos = findBuildTile(sim, player.id, cap.tx, cap.ty, 'dock');
-      if (dPos) {
-        sim.handleCommand(player.id, { type: 'cmd_build', unitIds: [citizens[0].id], buildingType: 'dock', tx: dPos.x, ty: dPos.y });
+    // Patrol idle naval ships across water tiles so oceans visibly come alive with fleets
+    const idleShips = myUnits.filter((u) => UNITS[u.type].isNaval && u.state === 'idle' && !u.garrisonedIn);
+    for (const ship of idleShips) {
+      const patrolTarget = findWaterPatrolTile(sim, ship.x, ship.y);
+      if (patrolTarget) {
+        sim.handleCommand(player.id, {
+          type: ship.type === 'warship' ? 'cmd_attack_move' : 'cmd_move',
+          unitIds: [ship.id],
+          x: patrolTarget.x,
+          y: patrolTarget.y,
+        });
+      }
+    }
+    const unfinishedDock = myBuildings.find((b) => b.type === 'dock' && !b.built);
+    const activeDockBuilder = unfinishedDock && citizens.some((c) => c.state === 'build' && c.targetId === unfinishedDock.id);
+    if (!dock && (!unfinishedDock || !activeDockBuilder) && citizens.length > 0) {
+      const dPos = unfinishedDock
+        ? { x: unfinishedDock.tx, y: unfinishedDock.ty }
+        : countB('dock') === 0 ? findBuildTile(sim, player.id, cap.tx, cap.ty, 'dock') : null;
+      const builder = nextBuilder();
+      if (dPos && builder) {
+        const err = sim.handleCommand(player.id, { type: 'cmd_build', unitIds: [builder.id], buildingType: 'dock', tx: dPos.x, ty: dPos.y });
+        if (err === null) reservedBuilderIds.add(builder.id);
       }
     }
 
@@ -273,4 +310,18 @@ function findNearestResourceNode(sim: GameSimulation, x: number, y: number, pref
     }
   }
   return best;
+}
+
+function findWaterPatrolTile(sim: GameSimulation, x: number, y: number) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 6 + Math.random() * 14;
+    const tx = Math.floor(x + Math.cos(angle) * dist);
+    const ty = Math.floor(y + Math.sin(angle) * dist);
+    if (tx < 1 || ty < 1 || tx >= MAP_WIDTH - 1 || ty >= MAP_HEIGHT - 1) continue;
+    if (sim.mapData.tiles[ty * MAP_WIDTH + tx] === 'water') {
+      return { x: tx + 0.5, y: ty + 0.5 };
+    }
+  }
+  return null;
 }

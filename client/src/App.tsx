@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { UNITS } from '../../shared/gameData';
+import { BUILDINGS, UNITS } from '../../shared/gameData';
 import type {
   BuildingType,
   ClientMessage,
@@ -47,6 +47,7 @@ export function App() {
   const [diplomacyOpen, setDiplomacyOpen] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
   const [handMode, setHandMode] = useState(true);
+  const unfinishedProjectCycleRef = useRef(0);
   const [muted, setMuted] = useState(() => audioEngine.getSettings().muted);
   const [showFps, setShowFps] = useState(true);
   const [fps, setFps] = useState(60);
@@ -298,14 +299,17 @@ export function App() {
 
   const jumpToUnfinished = () => {
     if (!snapshot || !playerId) return;
-    const unbuilt = snapshot.buildings.find((b) => b.ownerId === playerId && !b.built);
-    if (!unbuilt) return;
+    const unfinished = snapshot.buildings.filter((building) => building.ownerId === playerId && !building.built);
+    if (unfinished.length === 0) return;
+    const unbuilt = unfinished[unfinishedProjectCycleRef.current % unfinished.length];
+    unfinishedProjectCycleRef.current = (unfinishedProjectCycleRef.current + 1) % unfinished.length;
     rendererRef.current!.selectedUnitIds.clear();
     rendererRef.current!.selectedBuildingId = unbuilt.id;
     rendererRef.current!.centerOnTile(unbuilt.tx + unbuilt.size * 0.5, unbuilt.ty + unbuilt.size * 0.5);
     setSelectedUnitIds([]);
     setSelectedBuildingId(unbuilt.id);
     audioEngine.play('ui_click');
+    showToast(`${BUILDINGS[unbuilt.type].name} project ${unbuilt.id} · ${Math.round(unbuilt.buildProgress * 100)}% complete`);
   };
 
   const enterBuildMode = (type: BuildingType | null) => {
@@ -318,7 +322,7 @@ export function App() {
     }
   };
 
-  const enterTargetMode = (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | null, siloId?: string) => {
+  const enterTargetMode = (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'attack_move' | null, siloId?: string) => {
     setTargetActive(kind);
     setActiveBuildMode(null);
     setBuildPreview({ issue: null, hint: null });
@@ -380,31 +384,49 @@ export function App() {
       />
 
       {/* Tablet-first Left-edge Quick Pills */}
-      <div className="pointer-events-auto fixed left-2.5 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2">
+      <div className="pointer-events-auto fixed left-2.5 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2 overflow-visible">
         <button
           onClick={selectIdleCitizen}
-          className="hud-panel hud-btn px-2.5 py-2 rounded-xl text-[11px] font-bold text-amber-200 flex items-center gap-1.5 shadow-lg"
+          className="hud-panel hud-btn px-3 py-2 rounded-xl text-[11px] font-bold text-amber-200 flex items-center gap-2 whitespace-nowrap shadow-lg shrink-0"
           title="Cycle through citizens (idle first)"
         >
-          <span>👷</span>
-          <span className="hidden sm:inline">Citizen ({snapshot.units.filter((u) => u.ownerId === me.id && u.type === 'citizen').length})</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" className="shrink-0">
+            <circle cx="12" cy="8" r="3.6" fill="#fde68a" />
+            <path d="M5.5 20C5.5 15.6 8.4 13 12 13C15.6 13 18.5 15.6 18.5 20" stroke="#fde68a" strokeWidth="2.1" strokeLinecap="round" />
+          </svg>
+          <span className="tabular-nums">
+            <span className="hidden sm:inline">Citizen </span>
+            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 text-[10px]">
+              {snapshot.units.filter((u) => u.ownerId === me.id && u.type === 'citizen').length}
+            </span>
+          </span>
         </button>
         {snapshot.buildings.some((b) => b.ownerId === me.id && !b.built) && (
           <button
             onClick={jumpToUnfinished}
-            className="hud-panel hud-btn px-2.5 py-2 rounded-xl text-[11px] font-bold text-amber-300 ring-1 ring-amber-400/70 flex items-center gap-1.5 shadow-lg"
-            title="Jump to unfinished construction"
+            className="hud-panel hud-btn px-3 py-2 rounded-xl text-[11px] font-bold text-amber-300 ring-1 ring-amber-400/70 flex items-center gap-2 whitespace-nowrap shadow-lg shrink-0"
+            title="Cycle unfinished projects; each project keeps its building ID and progress"
           >
-            <span>⚒</span>
-            <span className="hidden sm:inline">Unbuilt ({snapshot.buildings.filter((b) => b.ownerId === me.id && !b.built).length})</span>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" className="shrink-0">
+              <path d="M14 4L20 10L16 14L10 8L14 4Z" fill="#fbbf24" />
+              <path d="M10.5 10.5L4 17L7 20L13.5 13.5" stroke="#fde68a" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span className="tabular-nums">
+              <span className="hidden sm:inline">Unbuilt </span>
+              <span className="px-1.5 py-0.5 rounded-md bg-amber-500/25 text-amber-200 text-[10px]">
+                {snapshot.buildings.filter((b) => b.ownerId === me.id && !b.built).length}
+              </span>
+            </span>
           </button>
         )}
         <button
           onClick={selectAllArmy}
-          className="hud-panel hud-btn px-2.5 py-2 rounded-xl text-[11px] font-bold text-red-200 flex items-center gap-1.5 shadow-lg"
+          className="hud-panel hud-btn px-3 py-2 rounded-xl text-[11px] font-bold text-red-200 flex items-center gap-2 whitespace-nowrap shadow-lg shrink-0"
           title="Select All Army"
         >
-          <span>⚔</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" className="shrink-0">
+            <path d="M5 19L19 5M19 19L5 5" stroke="#f87171" strokeWidth="2.2" strokeLinecap="round" />
+          </svg>
           <span className="hidden sm:inline">Army</span>
         </button>
         <button
@@ -412,10 +434,12 @@ export function App() {
             const cap = snapshot.buildings.find((b) => b.ownerId === me.id && b.type === 'city');
             if (cap) rendererRef.current?.centerOnTile(cap.tx + 1, cap.ty + 1, 1.05);
           }}
-          className="hud-panel hud-btn px-2.5 py-2 rounded-xl text-[11px] font-bold text-sky-200 flex items-center gap-1.5 shadow-lg"
+          className="hud-panel hud-btn px-3 py-2 rounded-xl text-[11px] font-bold text-sky-200 flex items-center gap-2 whitespace-nowrap shadow-lg shrink-0"
           title="Jump to Capital"
         >
-          <span>★</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" className="shrink-0">
+            <path d="M12 3L14.8 8.8L21 9.6L16.4 14L17.6 20.2L12 17.1L6.4 20.2L7.6 14L3 9.6L9.2 8.8L12 3Z" fill="#7dd3fc" />
+          </svg>
           <span className="hidden sm:inline">Capital</span>
         </button>
       </div>

@@ -1,5 +1,6 @@
 import {
   AGES,
+  DEV_FREE_FAST_UPGRADES,
   FUTURE_TECH_COST,
   LIBRARY_TRACKS,
   RESOURCE_IDS,
@@ -29,7 +30,7 @@ export function TechPopover({ me, snapshot, send, onClose }: TechPopoverProps) {
   const ageCost = me.age < 7 ? getScaledAgeCost(nextAgeIdx, maxRivalAge) : {};
   const isCatchUp = me.age < 7 && maxRivalAge - me.age >= 2;
   const canAdvance =
-    hasLib && !me.advancingAge && me.age < 7 && me.totalTechsCount >= nextAge.techReq && canAfford(me.resources, ageCost);
+    hasLib && !me.advancingAge && me.age < 7 && (DEV_FREE_FAST_UPGRADES || (me.totalTechsCount >= nextAge.techReq && canAfford(me.resources, ageCost)));
 
   const tracks: Exclude<LibraryTrack, 'age'>[] = ['military', 'civic', 'commerce', 'science'];
 
@@ -38,7 +39,14 @@ export function TechPopover({ me, snapshot, send, onClose }: TechPopoverProps) {
       <div className="hud-panel rounded-2xl w-full max-w-2xl p-4 sm:p-5 space-y-4 max-h-[88vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-amber-500/20 pb-3">
           <div>
-            <h2 className="text-lg font-bold text-amber-200">Library — Ages & Research Tracks</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg font-bold text-amber-200">Library — Ages & Research Tracks</h2>
+              {DEV_FREE_FAST_UPGRADES && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-bold">
+                  DEV: FREE & FAST
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-stone-400">
               Current: <span className="text-stone-100 font-semibold">{AGES[me.age].name} Age</span> • Library Techs: <span className="text-sky-300 font-bold">{me.totalTechsCount}/28</span>
             </p>
@@ -59,7 +67,7 @@ export function TechPopover({ me, snapshot, send, onClose }: TechPopoverProps) {
               <span className="font-bold text-sm text-amber-300">
                 {me.age >= 7 ? 'Information Age Reached!' : `Advance to ${nextAge.name} Age`}
               </span>
-              {isCatchUp && (
+              {isCatchUp && !DEV_FREE_FAST_UPGRADES && (
                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold">
                   Catch-Up Discount (-40% K, -20% other)
                 </span>
@@ -67,16 +75,20 @@ export function TechPopover({ me, snapshot, send, onClose }: TechPopoverProps) {
             </div>
             {me.age < 7 ? (
               <div className="flex flex-wrap items-center gap-3 text-[11px] text-stone-300">
-                <span className={me.totalTechsCount >= nextAge.techReq ? 'text-emerald-400 font-semibold' : 'text-amber-400'}>
-                  Tech Gate: {me.totalTechsCount}/{nextAge.techReq}
+                <span className={DEV_FREE_FAST_UPGRADES || me.totalTechsCount >= nextAge.techReq ? 'text-emerald-400 font-semibold' : 'text-amber-400'}>
+                  Tech Gate: {me.totalTechsCount}/{nextAge.techReq}{DEV_FREE_FAST_UPGRADES ? ' (bypassed)' : ''}
                 </span>
-                <div className="flex items-center gap-2">
-                  {RESOURCE_IDS.filter((r) => (ageCost[r] ?? 0) > 0).map((r) => (
-                    <span key={r} className="inline-flex items-center gap-0.5">
-                      <ResourceIcon id={r} size={14} /> {ageCost[r]}
-                    </span>
-                  ))}
-                </div>
+                {DEV_FREE_FAST_UPGRADES ? (
+                  <span className="text-emerald-300 font-semibold">FREE (develop)</span>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    {RESOURCE_IDS.filter((r) => (ageCost[r] ?? 0) > 0).map((r) => (
+                      <span key={r} className="inline-flex items-center gap-0.5">
+                        <ResourceIcon id={r} size={14} /> {ageCost[r]}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="text-[11px] text-sky-300">Future Tech Level: {me.techs.futureTech} (repeatable +8% combat & +10% economy)</div>
@@ -106,7 +118,7 @@ export function TechPopover({ me, snapshot, send, onClose }: TechPopoverProps) {
             </button>
           ) : (
             <button
-              disabled={!lib || !canAfford(me.resources, FUTURE_TECH_COST)}
+              disabled={!lib || (!DEV_FREE_FAST_UPGRADES && !canAfford(me.resources, FUTURE_TECH_COST))}
               onClick={() => {
                 if (lib) send({ type: 'cmd_research_special', buildingId: lib.id, techId: 'future_tech' });
               }}
@@ -125,7 +137,7 @@ export function TechPopover({ me, snapshot, send, onClose }: TechPopoverProps) {
             const maxed = lvl >= def.levels.length;
             const next = maxed ? null : def.levels[lvl];
             const queued = lib?.queue.find((q) => q.kind === 'tech' && q.targetId.startsWith(tr + ':'));
-            const affordable = next ? canAfford(me.resources, next.cost) : false;
+            const affordable = next ? (DEV_FREE_FAST_UPGRADES || canAfford(me.resources, next.cost)) : false;
 
             return (
               <div key={tr} className="bg-stone-900/75 border border-stone-700/70 rounded-xl p-3 flex flex-col justify-between gap-2">
@@ -151,13 +163,17 @@ export function TechPopover({ me, snapshot, send, onClose }: TechPopoverProps) {
 
                 {next && (
                   <div className="flex items-center justify-between gap-2 pt-1 border-t border-stone-800">
-                    <div className="flex items-center gap-2 text-[10px] text-stone-300">
-                      {RESOURCE_IDS.filter((r) => (next.cost[r] ?? 0) > 0).map((r) => (
-                        <span key={r} className="inline-flex items-center gap-0.5">
-                          <ResourceIcon id={r} size={13} /> {next.cost[r]}
-                        </span>
-                      ))}
-                    </div>
+                    {DEV_FREE_FAST_UPGRADES ? (
+                      <span className="text-[10px] font-bold text-emerald-300">FREE (dev)</span>
+                    ) : (
+                      <div className="flex items-center gap-2 text-[10px] text-stone-300">
+                        {RESOURCE_IDS.filter((r) => (next.cost[r] ?? 0) > 0).map((r) => (
+                          <span key={r} className="inline-flex items-center gap-0.5">
+                            <ResourceIcon id={r} size={13} /> {next.cost[r]}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {queued ? (
                       <span className="text-[10px] font-bold text-amber-300">{Math.round((queued.progress / queued.duration) * 100)}%</span>
                     ) : (

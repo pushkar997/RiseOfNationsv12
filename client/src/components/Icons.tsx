@@ -81,9 +81,33 @@ export function BuildingIcon({ type, size = 24 }: { type: BuildingType; size?: n
     case 'granary':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M6 19V12C6 8.5 8.7 6 12 6C15.3 6 18 8.5 18 12V19H6Z" fill="#b45309" stroke="#fde047" strokeWidth="1.4" /></svg>;
     case 'lumber_mill':
+      // Spinning sawblade + timber roof
+      return (
+        <svg width={s} height={s} viewBox="0 0 24 24" fill="none">
+          <path d="M4 20V11L12 6L20 11V20H4Z" fill="#78350f" stroke="#fde68a" strokeWidth="1.2" strokeLinejoin="round" />
+          <circle cx="12" cy="14" r="3.8" fill="#cbd5e1" stroke="#334155" strokeWidth="1.3" strokeDasharray="2 1.2" />
+          <circle cx="12" cy="14" r="1.2" fill="#451a03" />
+        </svg>
+      );
     case 'smelter':
+      // Molten crucible furnace with glowing orange pour
+      return (
+        <svg width={s} height={s} viewBox="0 0 24 24" fill="none">
+          <path d="M5 20L7 8H17L19 20H5Z" fill="#44403c" stroke="#cbd5e1" strokeWidth="1.3" strokeLinejoin="round" />
+          <path d="M9 12H15V17C15 18.6 13.7 19.5 12 19.5C10.3 19.5 9 18.6 9 17V12Z" fill="#f97316" stroke="#fde047" strokeWidth="1" />
+          <path d="M9 5C10 7 11 4 12 6.5C13 4 14 7 15 5" stroke="#fb923c" strokeWidth="1.3" strokeLinecap="round" />
+        </svg>
+      );
     case 'refinery':
-      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M4 20V11L10 14V11L16 14V6H20V20H4Z" fill="#57534e" {...common} /></svg>;
+      // Twin distillation towers & connecting pipes
+      return (
+        <svg width={s} height={s} viewBox="0 0 24 24" fill="none">
+          <rect x="4" y="6" width="5" height="14" rx="1" fill="#334155" stroke="#94a3b8" strokeWidth="1.2" />
+          <rect x="13" y="9" width="6" height="11" rx="1" fill="#475569" stroke="#cbd5e1" strokeWidth="1.2" />
+          <path d="M9 10H13M9 14H13M6.5 6V3.5M16 9V6.5" stroke="#38bdf8" strokeWidth="1.4" strokeLinecap="round" />
+          <path d="M10.5 16.5C10.5 16.5 9.3 17.8 9.3 18.5C9.3 19.2 9.8 19.7 10.5 19.7C11.2 19.7 11.7 19.2 11.7 18.5C11.7 17.8 10.5 16.5 10.5 16.5Z" fill="#f59e0b" />
+        </svg>
+      );
     case 'temple':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M3 10L12 4L21 10H3ZM5 10V18M10 10V18M14 10V18M19 10V18M3 19H21" stroke="#fde047" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>;
     case 'market':

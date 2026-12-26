@@ -113,6 +113,8 @@ export interface UnitState {
   hp: number;
   maxHp: number;
   state: 'idle' | 'move' | 'gather' | 'build' | 'attack' | 'trade' | 'strike' | 'return';
+  attackMove?: boolean;
+  attackMoveTarget?: Vec2;
   targetId?: string;       // building/unit id
   targetPos?: Vec2;
   path?: Vec2[];
