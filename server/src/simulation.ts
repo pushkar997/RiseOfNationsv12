@@ -809,6 +809,25 @@ export class GameSimulation {
         return null;
       }
 
+      case 'cmd_stop': {
+        for (const uid of msg.unitIds) {
+          const u = this.units.get(uid);
+          if (!u || u.ownerId !== playerId || u.garrisonedIn || u.type === 'caravan') continue;
+          u.state = 'idle';
+          u.vx = 0;
+          u.vy = 0;
+          u.targetId = undefined;
+          u.targetPos = undefined;
+          u.attackMove = undefined;
+          u.attackMoveTarget = undefined;
+          u.gatherResource = undefined;
+          u.gatherTimer = undefined;
+          u.path = undefined;
+          u.airStrike = undefined;
+        }
+        return null;
+      }
+
       case 'cmd_attack_move': {
         let movedCount = 0;
         let rejectedNavalCount = 0;
@@ -1075,7 +1094,11 @@ export class GameSimulation {
           }
         }
 
-        if (player.pop + uDef.popCost > player.popCap) return 'Population cap reached';
+        this.recomputeDerivedStats();
+        const queuedPop = this.getQueuedPop(playerId);
+        if (player.pop + queuedPop + uDef.popCost > player.popCap) {
+          return `Population cap reached (${player.pop}/${player.popCap}, +${queuedPop} queued). Research Military!`;
+        }
         if (!this.spend(player, uDef.cost)) return 'Insufficient resources';
         const trainTime = this.isDevFast(player) ? 1.5 : uDef.trainTime / (this.pacingMult * this.getTrainSpeedMult(player));
         b.queue.push({ id: this.genId('q'), kind: 'unit', targetId: msg.unitType, progress: 0, duration: trainTime });
@@ -1383,6 +1406,19 @@ export class GameSimulation {
       }
     }
     return c;
+  }
+
+  private getQueuedPop(playerId: string): number {
+    let total = 0;
+    for (const b of this.buildings.values()) {
+      if (b.ownerId !== playerId) continue;
+      for (const q of b.queue) {
+        if (q.kind === 'unit') {
+          total += UNITS[q.targetId as UnitType]?.popCost ?? 0;
+        }
+      }
+    }
+    return total;
   }
 
   // ===== Caravan Assignment & Wealth Math =====
@@ -1968,6 +2004,11 @@ export class GameSimulation {
         const gain = base * this.getGatherMult(owner, u.gatherResource) * this.pacingMult;
         owner.resources[u.gatherResource] += gain;
         u.recoil = 0.8;
+        if (!owner.isBot) {
+          const tag = u.gatherResource === 'timber' ? 'T' : u.gatherResource === 'food' ? 'F' : u.gatherResource === 'metal' ? 'M' : 'O';
+          const color = u.gatherResource === 'timber' ? '#a3e635' : u.gatherResource === 'food' ? '#4ade80' : u.gatherResource === 'metal' ? '#cbd5e1' : '#94a3b8';
+          this.pushEvent({ kind: 'floating_text', x: u.x, y: u.y - 0.35, ownerId: owner.id, text: `+${Math.round(gain)}${tag}`, color, amount: Math.round(gain) });
+        }
       }
       return;
     }
@@ -1982,8 +2023,39 @@ export class GameSimulation {
   }
 
   private updateAircraft(u: UnitState, owner: PlayerState, dt: number) {
-    if (u.state !== 'strike' || !u.airStrike) return;
     const def = UNITS[u.type];
+    if (u.state !== 'strike' || !u.airStrike) {
+      if (u.type === 'fighter') {
+        const patrolTarget = this.findNearestEnemyUnit(owner, u.x, u.y, Math.max(def.range + 2.5, 6.5), true, true);
+        if (patrolTarget) {
+          const td = dist(u.x, u.y, patrolTarget.x, patrolTarget.y);
+          if (td <= def.range + 0.6) {
+            if (u.attackCooldown <= 0) {
+              const mult = def.counters[patrolTarget.type] ?? 1;
+              this.damageUnit(patrolTarget, this.getUnitAttack(owner, u.type) * mult, owner.id, u.type);
+              this.pushEvent({ kind: 'musket_shot', x: patrolTarget.x, y: patrolTarget.y, ownerId: owner.id });
+              if (!owner.isBot) {
+                this.pushEvent({ kind: 'floating_text', x: patrolTarget.x, y: patrolTarget.y - 0.35, ownerId: owner.id, text: 'Strafing!', color: '#facc15' });
+              }
+              u.attackCooldown = def.attackRate;
+            }
+            u.vx = 0;
+            u.vy = 0;
+            u.facing = Math.atan2(patrolTarget.y - u.y, patrolTarget.x - u.x);
+          } else {
+            const nx = (patrolTarget.x - u.x) / td;
+            const ny = (patrolTarget.y - u.y) / td;
+            u.vx = nx * def.speed;
+            u.vy = ny * def.speed;
+            u.x += u.vx * dt;
+            u.y += u.vy * dt;
+            u.facing = Math.atan2(ny, nx);
+          }
+        }
+      }
+      return;
+    }
+
     const target = u.airStrike.returning
       ? (() => {
           const ab = this.buildings.get(u.airStrike!.originBuildingId);
@@ -1999,7 +2071,8 @@ export class GameSimulation {
         const splash = def.splashRadius ?? 1.2;
         for (const eu of Array.from(this.units.values())) {
           if (eu.ownerId !== owner.id && owner.atWarWith.includes(eu.ownerId) && dist(eu.x, eu.y, target.x, target.y) <= splash) {
-            this.damageUnit(eu, dmg, owner.id, u.type);
+            const mult = def.counters[eu.type] ?? 1;
+            this.damageUnit(eu, dmg * mult, owner.id, u.type);
           }
         }
         for (const eb of Array.from(this.buildings.values())) {
@@ -2012,6 +2085,16 @@ export class GameSimulation {
         }
         this.pushEvent({ kind: 'cannon_boom', x: target.x, y: target.y, ownerId: owner.id });
         this.pushEvent({ kind: 'scorch', x: target.x, y: target.y });
+        if (!owner.isBot) {
+          this.pushEvent({
+            kind: 'floating_text',
+            x: target.x,
+            y: target.y - 0.5,
+            ownerId: owner.id,
+            text: u.type === 'bomber' ? 'Bombs Away!' : 'Strafing!',
+            color: u.type === 'bomber' ? '#fb923c' : '#facc15',
+          });
+        }
         u.airStrike.returning = true;
         u.airStrike.hasDropped = true;
       } else {
@@ -2243,13 +2326,13 @@ export class GameSimulation {
           }
         }
       }
-      const evKind = u.type === 'siege' || u.type === 'warship' ? 'cannon_boom' : u.type === 'ranged' ? (owner.age >= 3 ? 'musket_shot' : 'arrow_shot') : owner.age >= 3 && u.type === 'light_infantry' ? 'musket_shot' : 'melee_hit';
+      const evKind = u.type === 'siege' || Boolean(UNITS[u.type].isNaval) ? 'cannon_boom' : u.type === 'ranged' ? (owner.age >= 3 ? 'musket_shot' : 'arrow_shot') : owner.age >= 3 && u.type === 'light_infantry' ? 'musket_shot' : 'melee_hit';
       this.pushEvent({ kind: evKind, x: u.x, y: u.y, tx: tu.x, ty: tu.y, ownerId: owner.id });
     } else if (tb) {
       const mult = def.counters.building ?? 1.0;
       const bc = buildingCenter(tb);
       this.damageBuilding(tb, baseDmg * mult, owner.id);
-      const evKind = u.type === 'siege' ? 'cannon_boom' : u.type === 'ranged' ? (owner.age >= 3 ? 'musket_shot' : 'arrow_shot') : 'melee_hit';
+      const evKind = u.type === 'siege' || Boolean(UNITS[u.type].isNaval) ? 'cannon_boom' : u.type === 'ranged' ? (owner.age >= 3 ? 'musket_shot' : 'arrow_shot') : 'melee_hit';
       this.pushEvent({ kind: evKind, x: u.x, y: u.y, tx: bc.x, ty: bc.y, ownerId: owner.id });
     }
   }
@@ -2404,13 +2487,13 @@ export class GameSimulation {
     return false;
   }
 
-  private findNearestEnemyUnit(owner: PlayerState, x: number, y: number, maxRange: number, sourceIsNaval: boolean): UnitState | undefined {
+  private findNearestEnemyUnit(owner: PlayerState, x: number, y: number, maxRange: number, sourceIsNaval: boolean, canTargetAir = false): UnitState | undefined {
     let best: UnitState | undefined;
     let bestD = maxRange;
     for (const u of this.units.values()) {
       if (u.garrisonedIn || u.ownerId === owner.id) continue;
       if (!owner.atWarWith.includes(u.ownerId)) continue;
-      if (UNITS[u.type].isFlying) continue;
+      if (UNITS[u.type].isFlying && !canTargetAir) continue;
       if (UNITS[u.type].isNaval && !sourceIsNaval) continue;
       const d = dist(x, y, u.x, u.y);
       if (d <= bestD) {
@@ -2511,22 +2594,13 @@ export class GameSimulation {
     for (const p of this.players.values()) {
       p.ratesPer30s = emptyBag();
       p.pop = 0;
-      p.popCap = 8;
+      p.popCap = 25 + p.techs.military * 25;
       p.caravanCount = 0;
       p.cityCount = 0;
       p.territoryTiles = 0;
       p.wonderOwner = false;
       p.totalTechsCount = p.techs.military + p.techs.civic + p.techs.commerce + p.techs.science;
       p.caravanCap = 1 + p.techs.commerce + NATIONS[p.nation].extraCaravanCap;
-
-      const mil = p.techs.military;
-      if (mil >= 1) p.popCap += 8;
-      if (mil >= 2) p.popCap += 8;
-      if (mil >= 3) p.popCap += 10;
-      if (mil >= 4) p.popCap += 10;
-      if (mil >= 5) p.popCap += 12;
-      if (mil >= 6) p.popCap += 12;
-      if (mil >= 7) p.popCap += 16;
     }
 
     // Count territory tiles
@@ -2545,7 +2619,6 @@ export class GameSimulation {
       if (!b.built) continue;
       const p = this.players.get(b.ownerId);
       if (!p || p.eliminated) continue;
-      p.popCap += BUILDINGS[b.type].popBonus;
       const mult = this.pacingMult;
 
       if (b.type === 'city') {

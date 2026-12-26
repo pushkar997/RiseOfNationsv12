@@ -46,7 +46,10 @@ export type UnitType =
   | 'supply_wagon'
   | 'fighter'
   | 'bomber'
+  | 'light_ship'
   | 'warship'
+  | 'bombard_ship'
+  | 'submarine'
   | 'transport_ship';
 
 export type ResourceBag = Record<ResourceId, number>;
@@ -322,6 +325,7 @@ export type ClientMessage =
   | { type: 'start_game' }
   | { type: 'request_full_sync' }
   | { type: 'cmd_move'; unitIds: string[]; x: number; y: number }
+  | { type: 'cmd_stop'; unitIds: string[] }
   | { type: 'cmd_attack'; unitIds: string[]; targetId: string }
   | { type: 'cmd_attack_move'; unitIds: string[]; x: number; y: number }
   | { type: 'cmd_gather'; unitIds: string[]; resource: ResourceId; tx: number; ty: number }

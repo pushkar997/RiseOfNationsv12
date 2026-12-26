@@ -1156,7 +1156,7 @@ export class GameRenderer {
         if (iu.x < minX - 1 || iu.x > maxX + 1 || iu.y < minY - 1 || iu.y > maxY + 1) continue;
         const player = this.playerById.get(iu.state.ownerId);
         if (!player) continue;
-        const isNaval = iu.state.type === 'warship' || iu.state.type === 'transport_ship';
+        const isNaval = Boolean(UNITS[iu.state.type]?.isNaval);
         const ux = iu.x * TILE_PX;
         let uy = iu.y * TILE_PX;
         if (isNaval) {

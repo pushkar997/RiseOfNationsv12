@@ -916,6 +916,60 @@ export function drawUnitSprite(
       ctx.fillRect(-8, -5, 5, 10);
       break;
     }
+    case 'light_ship': {
+      ctx.rotate(u.facing);
+      ctx.fillStyle = '#0369a1';
+      ctx.beginPath();
+      ctx.moveTo(13, 0);
+      ctx.lineTo(4, -5);
+      ctx.lineTo(-10, -4);
+      ctx.lineTo(-10, 4);
+      ctx.lineTo(4, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillRect(-3, -2.5, 7, 5);
+      break;
+    }
+    case 'bombard_ship': {
+      ctx.rotate(u.facing);
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(16, 0);
+      ctx.lineTo(8, -8);
+      ctx.lineTo(-15, -7);
+      ctx.lineTo(-15, 7);
+      ctx.lineTo(8, 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      // Heavy gun turrets
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(-7, -4.5, 9, 9);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(2, -3, 10, 2);
+      ctx.fillRect(2, 1, 10, 2);
+      break;
+    }
+    case 'submarine': {
+      ctx.rotate(u.facing);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 12, 4.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      // Conning tower
+      ctx.fillStyle = color;
+      ctx.fillRect(-2, -2.5, 5, 5);
+      break;
+    }
     case 'warship':
     case 'transport_ship': {
       ctx.rotate(u.facing);

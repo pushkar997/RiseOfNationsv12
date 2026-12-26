@@ -83,6 +83,30 @@ export function CommandTray({
   const singleCaravan = selUnits.length === 1 && selUnits[0].type === 'caravan' ? selUnits[0] : undefined;
   const singleTransport = selUnits.length === 1 && selUnits[0].type === 'transport_ship' ? selUnits[0] : undefined;
 
+  const queuedPop = snapshot.buildings
+    .filter((b) => b.ownerId === me.id)
+    .reduce((sum, b) => sum + b.queue.reduce((qs, q) => qs + (q.kind === 'unit' ? (UNITS[q.targetId as UnitType]?.popCost ?? 0) : 0), 0), 0);
+
+  const sendQuickGather = (resource: 'food' | 'timber') => {
+    const citizens = selUnits.filter((u) => u.type === 'citizen');
+    if (citizens.length === 0) return;
+    const cx = citizens[0].x;
+    const cy = citizens[0].y;
+    const targetBldg = snapshot.buildings
+      .filter((b) => b.ownerId === me.id && b.built && (resource === 'food' ? b.type === 'farm' : b.type === 'woodcutter'))
+      .sort((a, b) => Math.hypot(a.tx + 0.5 - cx, a.ty + 0.5 - cy) - Math.hypot(b.tx + 0.5 - cx, b.ty + 0.5 - cy))[0];
+    if (targetBldg) {
+      audioEngine.play('ui_click');
+      send({ type: 'cmd_gather', unitIds: citizens.map((c) => c.id), resource, tx: targetBldg.tx, ty: targetBldg.ty });
+    } else if (resource === 'food') {
+      const cap = snapshot.buildings.find((b) => b.ownerId === me.id && b.type === 'city' && b.built);
+      if (cap) {
+        audioEngine.play('ui_click');
+        send({ type: 'cmd_gather', unitIds: citizens.map((c) => c.id), resource: 'food', tx: cap.tx, ty: cap.ty });
+      }
+    }
+  };
+
   if (selUnits.length === 0 && !selBuilding) {
     return null;
   }
@@ -132,10 +156,10 @@ export function CommandTray({
           </div>
         )}
 
-        {/* Citizen Selected -> Build Civic | Military tabs */}
+        {/* Citizen Selected -> Build Civic | Military tabs + quick Gather / Stop */}
         {hasCitizen && (
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1">
                 <button
                   onClick={() => {
@@ -158,6 +182,30 @@ export function CommandTray({
                   }`}
                 >
                   Military
+                </button>
+                <button
+                  onClick={() => sendQuickGather('timber')}
+                  className="hud-btn px-2 py-1 rounded-lg text-[10px] font-bold text-emerald-300"
+                  title="Send selected citizens to nearest Woodcutter's Camp"
+                >
+                  🌲 Wood
+                </button>
+                <button
+                  onClick={() => sendQuickGather('food')}
+                  className="hud-btn px-2 py-1 rounded-lg text-[10px] font-bold text-amber-300"
+                  title="Send selected citizens to nearest Farm"
+                >
+                  🌾 Farm
+                </button>
+                <button
+                  onClick={() => {
+                    audioEngine.play('ui_click');
+                    send({ type: 'cmd_stop', unitIds: selUnits.map((u) => u.id) });
+                  }}
+                  className="hud-btn px-2 py-1 rounded-lg text-[10px] font-bold text-stone-200"
+                  title="Stop current task"
+                >
+                  ⏹ Stop
                 </button>
               </div>
               <span className="text-[10px] text-stone-400 flex items-center gap-1.5">
@@ -206,34 +254,84 @@ export function CommandTray({
           </div>
         )}
 
-        {hasCombatUnit && (
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-amber-200">{selUnits.filter((u) => UNITS[u.type].isCombat).length} combat unit(s)</span>
-            <button
-              onClick={() => {
-                audioEngine.play('ui_click');
-                onEnterTargetMode('attack_move');
-              }}
-              className="hud-btn px-4 py-2 rounded-xl text-amber-200 font-bold text-xs"
-            >
-              ⚔ Attack Move
-            </button>
+        {hasCombatUnit && !hasAircraft && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <UnitIcon type={selUnits[0].type} size={24} />
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-amber-200 truncate">
+                  {selUnits.length}× {UNITS[selUnits[0].type].ageNames?.[me.age] ?? UNITS[selUnits[0].type].name}
+                </div>
+                <div className="text-[10px] text-stone-300 tabular-nums">
+                  HP {Math.round(selUnits[0].hp)}/{selUnits[0].maxHp} • ATK {UNITS[selUnits[0].type].attack} • RNG {UNITS[selUnits[0].type].range} • POP {UNITS[selUnits[0].type].popCost}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => {
+                  audioEngine.play('ui_click');
+                  onEnterTargetMode('attack_move');
+                }}
+                className="hud-btn px-3 py-1.5 rounded-xl text-amber-200 font-bold text-xs"
+              >
+                ⚔ Attack Move
+              </button>
+              <button
+                onClick={() => {
+                  audioEngine.play('ui_click');
+                  send({ type: 'cmd_stop', unitIds: selUnits.map((u) => u.id) });
+                }}
+                className="hud-btn px-2.5 py-1.5 rounded-xl text-stone-200 font-bold text-xs"
+              >
+                ⏹ Stop
+              </button>
+              <button
+                onClick={() => send({ type: 'cmd_delete', entityIds: selUnits.map((u) => u.id) })}
+                className="hud-btn px-2 py-1.5 rounded-xl text-[10px] text-red-300"
+              >
+                Disband
+              </button>
+            </div>
           </div>
         )}
 
         {/* Aircraft Strike Button */}
         {hasAircraft && (
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-sky-200">{selUnits.length} Aircraft Ready</span>
-            <button
-              onClick={() => {
-                audioEngine.play('ui_click');
-                onEnterTargetMode('air_strike');
-              }}
-              className="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs"
-            >
-              ✈ Launch Air Strike
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <UnitIcon type={selUnits[0].type} size={24} />
+              <div>
+                <div className="text-xs font-bold text-sky-200">
+                  {selUnits.length}× {UNITS[selUnits[0].type].ageNames?.[me.age] ?? UNITS[selUnits[0].type].name} Ready
+                </div>
+                <div className="text-[10px] text-stone-300">
+                  {selUnits[0].type === 'bomber'
+                    ? 'Bomber: Heavy AoE vs Ships & Buildings • Returns to base'
+                    : 'Fighter: Intercepts enemy aircraft & strafes ground/ships'}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => {
+                  audioEngine.play('ui_click');
+                  onEnterTargetMode('air_strike');
+                }}
+                className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs"
+              >
+                ✈ Air Strike
+              </button>
+              <button
+                onClick={() => {
+                  audioEngine.play('ui_click');
+                  send({ type: 'cmd_stop', unitIds: selUnits.map((u) => u.id) });
+                }}
+                className="hud-btn px-2.5 py-2 rounded-xl text-stone-200 font-bold text-xs"
+              >
+                ⏹ Stop
+              </button>
+            </div>
           </div>
         )}
 
@@ -272,8 +370,8 @@ export function CommandTray({
           </div>
         )}
 
-        {/* Other Combat Units Quick Info */}
-        {!hasCitizen && !singleCaravan && !singleTransport && !hasAircraft && selUnits.length > 0 && (
+        {/* Other Non-Combat Units Quick Info */}
+        {!hasCitizen && !hasCombatUnit && !singleCaravan && !singleTransport && !hasAircraft && selUnits.length > 0 && (
           <div className="flex items-center justify-between gap-2 text-xs px-1">
             <div className="flex items-center gap-2">
               <UnitIcon type={selUnits[0].type} size={24} />
@@ -282,7 +380,7 @@ export function CommandTray({
                   {selUnits.length}× {UNITS[selUnits[0].type].ageNames?.[me.age] ?? UNITS[selUnits[0].type].name}
                 </div>
                 <div className="text-[10px] text-stone-400">
-                  Right-click or tap enemy to attack • Tap ground to move
+                  Right-click or tap ground to move
                 </div>
               </div>
             </div>
@@ -311,6 +409,7 @@ export function CommandTray({
                   </div>
                   <div className="text-[10px] text-stone-400 tabular-nums">
                     HP {Math.round(selBuilding.hp)}/{selBuilding.maxHp}
+                    {BUILDINGS[selBuilding.type].trains.length > 0 ? ` • Pop ${me.pop}/${me.popCap}${queuedPop > 0 ? ` (+${queuedPop}q)` : ''}` : ''}
                     {selBuilding.type === 'university' ? ` • Scholars ${selBuilding.scholarsAssigned}/7` : ''}
                     {selBuilding.type === 'market' ? ` • Caravans ${me.caravanCount}/${me.caravanCap}` : ''}
                     {selBuilding.garrisonIds.length > 0 ? ` • Garrison ${selBuilding.garrisonIds.length}` : ''}
@@ -394,14 +493,14 @@ export function CommandTray({
                 const uDef = UNITS[ut];
                 const cost = ut === 'caravan' ? getCaravanCost(me.caravansBuilt) : uDef.cost;
                 const locked = !DEV_FREE_FAST_UPGRADES && me.age < uDef.minAge;
-                const capBlocked = ut === 'caravan' ? me.caravanCount >= me.caravanCap : me.pop + uDef.popCost > me.popCap;
+                const capBlocked = ut === 'caravan' ? me.caravanCount >= me.caravanCap : me.pop + queuedPop + uDef.popCost > me.popCap;
                 const canBuy = DEV_FREE_FAST_UPGRADES ? !capBlocked : !locked && !capBlocked && canAfford(me.resources, cost);
                 const label = uDef.ageNames?.[me.age] ?? uDef.name;
                 return (
                   <button
                     key={ut}
                     disabled={!selBuilding.built || !canBuy}
-                    onMouseEnter={() => setTooltip({ title: label, desc: uDef.description, cost })}
+                    onMouseEnter={() => setTooltip({ title: `${label} (Pop ${uDef.popCost})`, desc: capBlocked ? `Population cap reached (${me.pop}/${me.popCap}${queuedPop > 0 ? `, +${queuedPop} queued` : ''})` : uDef.description, cost })}
                     onMouseLeave={() => setTooltip(null)}
                     onClick={() => {
                       audioEngine.play('ui_click');

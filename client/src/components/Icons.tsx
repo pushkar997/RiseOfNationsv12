@@ -164,8 +164,14 @@ export function UnitIcon({ type, size = 22 }: { type: UnitType; size?: number })
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M12 3L15 11L21 15L14 15L12 21L10 15L3 15L9 11L12 3Z" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1.2" /></svg>;
     case 'bomber':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M12 4L14 10L22 14V16L14 15L13 20H11L10 15L2 16V14L10 10L12 4Z" fill="#94a3b8" stroke="#fbbf24" strokeWidth="1.2" /></svg>;
+    case 'light_ship':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M4 15L7 18H17L20 15H4Z" fill="#0284c7" stroke="#bae6fd" strokeWidth="1.2" /><path d="M11 15V7L16 11L11 13" fill="#f8fafc" stroke="#e0f2fe" strokeWidth="1.1" /></svg>;
     case 'warship':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M3 14L6 18H18L21 14H3Z" fill="#92400e" stroke="#fef3c7" strokeWidth="1.2" /><path d="M11 14V6L17 9L11 12" fill="#e2e8f0" stroke="#e2e8f0" strokeWidth="1.2" /></svg>;
+    case 'bombard_ship':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M2 15L5 19H19L22 15H2Z" fill="#334155" stroke="#cbd5e1" strokeWidth="1.2" /><rect x="7" y="10" width="6" height="5" fill="#475569" stroke="#f8fafc" strokeWidth="1" /><path d="M13 11.5L19 9.5M13 13.5L19 11.5" stroke="#fbbf24" strokeWidth="1.6" strokeLinecap="round" /></svg>;
+    case 'submarine':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><ellipse cx="12" cy="14" rx="9" ry="3.5" fill="#1e293b" stroke="#38bdf8" strokeWidth="1.3" /><path d="M10 11V8H13V11M12 8V5.5H14" stroke="#94a3b8" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>;
     case 'transport_ship':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M3 15L6 19H18L21 15H3Z" fill="#78350f" stroke="#fde68a" strokeWidth="1.2" /><rect x="7" y="10" width="10" height="5" rx="1" fill="#b45309" stroke="#fef3c7" strokeWidth="1" /></svg>;
   }
