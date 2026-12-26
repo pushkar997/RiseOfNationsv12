@@ -1157,9 +1157,10 @@ export class GameRenderer {
         const player = this.playerById.get(iu.state.ownerId);
         if (!player) continue;
         const isNaval = Boolean(UNITS[iu.state.type]?.isNaval);
+        const isEmbarked = Boolean(iu.state.embarked);
         const ux = iu.x * TILE_PX;
         let uy = iu.y * TILE_PX;
-        if (isNaval) {
+        if (isNaval || isEmbarked) {
           const speed = Math.hypot(iu.state.vx, iu.state.vy);
           uy += Math.sin(timeSec * 3.2 + iu.x * 0.9) * 1.6;
           if (speed > 0.15) {
@@ -1174,6 +1175,24 @@ export class GameRenderer {
             ctx.lineTo(-24 - Math.sin(timeSec * 8) * 3, -9);
             ctx.moveTo(-6, 0);
             ctx.lineTo(-24 - Math.cos(timeSec * 8) * 3, 9);
+            ctx.stroke();
+            ctx.restore();
+          }
+          if (isEmbarked) {
+            ctx.save();
+            ctx.translate(ux, uy + 6);
+            ctx.rotate(iu.state.facing || 0);
+            ctx.fillStyle = '#78350f';
+            ctx.strokeStyle = '#fde68a';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(-14, -6);
+            ctx.lineTo(10, -6);
+            ctx.lineTo(16, 0);
+            ctx.lineTo(10, 6);
+            ctx.lineTo(-14, 6);
+            ctx.closePath();
+            ctx.fill();
             ctx.stroke();
             ctx.restore();
           }

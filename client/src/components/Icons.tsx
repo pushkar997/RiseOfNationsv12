@@ -160,6 +160,8 @@ export function UnitIcon({ type, size = 22 }: { type: UnitType; size?: number })
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M4 15L18 8L20 12L6 19L4 15Z" fill="#94a3b8" stroke="#f8fafc" strokeWidth="1.2" /><circle cx="9" cy="18" r="2.5" fill="#475569" stroke="#e2e8f0" strokeWidth="1.2" /></svg>;
     case 'supply_wagon':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><rect x="4" y="8" width="16" height="10" rx="2" fill="#166534" stroke="#86efac" strokeWidth="1.4" /><path d="M12 10V16M9 13H15" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" /></svg>;
+    case 'anti_air':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><rect x="5" y="15" width="14" height="5" rx="1.5" fill="#475569" stroke="#e2e8f0" strokeWidth="1.2" /><path d="M9 15L15 6M12 15L18 7" stroke="#facc15" strokeWidth="2" strokeLinecap="round" /><circle cx="11" cy="14" r="2.2" fill="#334155" stroke="#f8fafc" strokeWidth="1.1" /></svg>;
     case 'fighter':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M12 3L15 11L21 15L14 15L12 21L10 15L3 15L9 11L12 3Z" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1.2" /></svg>;
     case 'bomber':

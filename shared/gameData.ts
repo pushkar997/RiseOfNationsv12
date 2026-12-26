@@ -626,11 +626,11 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     attackRate: 0,
     vision: 4,
     popBonus: 2,
-    trains: ['siege', 'supply_wagon'],
+    trains: ['siege', 'anti_air', 'supply_wagon'],
     specialTechs: [],
     economic: false,
     maxGarrison: 0,
-    description: 'Builds Artillery/Siege & Supply Wagons (prevents attrition).',
+    description: 'Builds Artillery/Siege, Anti-Air defenses & Supply Wagons.',
   },
   tower: {
     type: 'tower',
@@ -778,6 +778,7 @@ export interface UnitDef {
   isCombat: boolean;
   isFlying?: boolean;
   isNaval?: boolean;
+  canTargetAir?: boolean;
   maxPassengers?: number;
   splashRadius?: number;
   description: string;
@@ -961,6 +962,25 @@ export const UNITS: Record<UnitType, UnitDef> = {
     isCombat: false,
     description: 'Negates enemy territory attrition within a 4.5-tile radius.',
   },
+  anti_air: {
+    type: 'anti_air',
+    name: 'Anti-Air',
+    ageNames: { 5: 'Flak Gun', 6: 'AA Gun', 7: 'SAM Launcher' },
+    minAge: 5,
+    cost: { metal: 75, oil: 35, wealth: 30 },
+    maxHp: 135,
+    attack: 28,
+    range: 6.2,
+    attackRate: 0.9,
+    speed: 1.65,
+    vision: 8.5,
+    trainTime: 10,
+    popCost: 2,
+    counters: { fighter: 2.2, bomber: 2.6 },
+    isCombat: true,
+    canTargetAir: true,
+    description: 'Mobile ground-to-air defense that intercepts Fighters & Bombers.',
+  },
   fighter: {
     type: 'fighter',
     name: 'Fighter',
@@ -1014,10 +1034,11 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 8.5,
     trainTime: 9,
     popCost: 1,
-    counters: { submarine: 1.9, transport_ship: 1.6, light_ship: 1.2 },
+    counters: { submarine: 1.9, transport_ship: 1.6, light_ship: 1.2, fighter: 1.35, bomber: 1.5 },
     isCombat: true,
     isNaval: true,
-    description: 'Fast coastal raider & submarine hunter. Wide sight range.',
+    canTargetAir: true,
+    description: 'Fast coastal raider, anti-air escort & submarine hunter.',
   },
   warship: {
     type: 'warship',

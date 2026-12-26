@@ -44,6 +44,7 @@ export type UnitType =
   | 'cavalry'
   | 'siege'
   | 'supply_wagon'
+  | 'anti_air'
   | 'fighter'
   | 'bomber'
   | 'light_ship'
@@ -102,6 +103,9 @@ export interface AirStrikeOrder {
   originBuildingId: string;
   returning: boolean;
   hasDropped: boolean;
+  passesLeft?: number;
+  orbitAngle?: number;
+  dropCooldown?: number;
 }
 
 export interface UnitState {
@@ -130,6 +134,7 @@ export interface UnitState {
   airStrike?: AirStrikeOrder;
   attritionActive: boolean;
   supplied: boolean;
+  embarked?: boolean;
   recoil: number; // 0..1 visual hint
   lastHitTime?: number;
 }

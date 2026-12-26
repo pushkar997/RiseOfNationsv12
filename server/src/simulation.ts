@@ -643,8 +643,15 @@ export class GameSimulation {
     }
   }
 
-  // ===== A* Pathfinding on 36x24 grid =====
-  findPath(startX: number, startY: number, goalX: number, goalY: number, flying = false, isNaval = false): Vec2[] {
+  private hasBuiltDock(playerId: string): boolean {
+    for (const b of this.buildings.values()) {
+      if (b.ownerId === playerId && b.type === 'dock' && b.built) return true;
+    }
+    return false;
+  }
+
+  // ===== A* Pathfinding on 92x64 grid =====
+  findPath(startX: number, startY: number, goalX: number, goalY: number, flying = false, isNaval = false, canEmbark = false): Vec2[] {
     const sx = clamp(Math.floor(startX), 0, MAP_WIDTH - 1);
     const sy = clamp(Math.floor(startY), 0, MAP_HEIGHT - 1);
     const gx = clamp(Math.floor(goalX), 0, MAP_WIDTH - 1);
@@ -654,6 +661,14 @@ export class GameSimulation {
       return [{ x: goalX, y: goalY }];
     }
     if (sx === gx && sy === gy) return [{ x: goalX, y: goalY }];
+
+    const canStep = (tx: number, ty: number) => {
+      if (this.isWalkable(tx, ty, false, isNaval)) return true;
+      if (!isNaval && canEmbark && tx >= 0 && tx < MAP_WIDTH && ty >= 0 && ty < MAP_HEIGHT) {
+        return this.mapData.tiles[ty * MAP_WIDTH + tx] === 'water';
+      }
+      return false;
+    };
 
     // Simple bounded A*
     const key = (x: number, y: number) => y * MAP_WIDTH + x;
@@ -674,7 +689,7 @@ export class GameSimulation {
     ];
 
     let iterations = 0;
-    while (open.length > 0 && iterations++ < 2200) {
+    while (open.length > 0 && iterations++ < 6500) {
       let bestIdx = 0;
       for (let i = 1; i < open.length; i++) {
         if (open[i].f < open[bestIdx].f) bestIdx = i;
@@ -702,14 +717,16 @@ export class GameSimulation {
         const nk = key(nx, ny);
         if (closed[nk]) continue;
         const isGoal = nx === gx && ny === gy;
-        if (!this.isWalkable(nx, ny, false, isNaval) && !(isGoal && !isNaval)) continue;
+        if (!canStep(nx, ny) && !(isGoal && !isNaval)) continue;
         // Avoid cutting diagonally across impassable corners
         if (dx !== 0 && dy !== 0) {
-          if (!this.isWalkable(cur.x + dx, cur.y, false, isNaval) || !this.isWalkable(cur.x, cur.y + dy, false, isNaval)) {
+          if (!canStep(cur.x + dx, cur.y) || !canStep(cur.x, cur.y + dy)) {
             continue;
           }
         }
-        const tentG = cur.g + cost;
+        const isWaterTile = this.mapData.tiles[nk] === 'water';
+        const stepMult = !isNaval && canEmbark && isWaterTile ? 1.8 : 1.0;
+        const tentG = cur.g + cost * stepMult;
         if (tentG < gScore[nk]) {
           cameFrom[nk] = ck;
           gScore[nk] = tentG;
@@ -750,9 +767,13 @@ export class GameSimulation {
     }
 
     if (!this.isWalkable(Math.floor(target.x), Math.floor(target.y), false, true)) return null;
-    // A water destination across a land barrier is unreachable; don't silently send
-    // the ship to a different sea or let the fallback target pull it onto land.
-    if (goalIsWater && (Math.floor(target.x) !== goalTileX || Math.floor(target.y) !== goalTileY)) return null;
+    // Allow sailing to the closest reachable water tile if strictly closer than start
+    // (avoids getting stuck on distant sea routes across big maps), while never pulling onto land.
+    if (goalIsWater && (Math.floor(target.x) !== goalTileX || Math.floor(target.y) !== goalTileY)) {
+      const startDist = Math.hypot(goalX - startX, goalY - startY);
+      const endDist = Math.hypot(goalX - target.x, goalY - target.y);
+      if (endDist >= startDist - 0.5) return null;
+    }
     return { path, target };
   }
 
@@ -801,7 +822,7 @@ export class GameSimulation {
             u.gatherResource = undefined;
             u.gatherTimer = 0;
             u.targetPos = { x: tx, y: ty };
-            u.path = this.findPath(u.x, u.y, tx, ty, Boolean(def.isFlying));
+            u.path = this.findPath(u.x, u.y, tx, ty, Boolean(def.isFlying), false, this.hasBuiltDock(playerId));
           }
           movedCount++;
         }
@@ -856,7 +877,7 @@ export class GameSimulation {
             u.attackMove = true;
             u.attackMoveTarget = { x: tx, y: ty };
             u.targetPos = { x: tx, y: ty };
-            u.path = this.findPath(u.x, u.y, tx, ty, Boolean(def.isFlying));
+            u.path = this.findPath(u.x, u.y, tx, ty, Boolean(def.isFlying), false, this.hasBuiltDock(playerId));
           }
           movedCount++;
         }
@@ -886,7 +907,11 @@ export class GameSimulation {
           const u = this.units.get(uid);
           if (!u || u.ownerId !== playerId || u.garrisonedIn) continue;
           const def = UNITS[u.type];
-          if (!def.isCombat || (targetUnit && UNITS[targetUnit.type].isNaval && !def.isNaval)) continue;
+          const canAttackNaval = Boolean(def.isNaval || def.isFlying || u.type === 'siege');
+          const canAttackAir = Boolean(def.isFlying || def.canTargetAir);
+          if (!def.isCombat) continue;
+          if (targetUnit && UNITS[targetUnit.type].isNaval && !canAttackNaval) continue;
+          if (targetUnit && UNITS[targetUnit.type].isFlying && !canAttackAir) continue;
           let route: { path: Vec2[]; target: Vec2 } | undefined;
           if (def.isNaval && dist(u.x, u.y, goal.x, goal.y) > def.range + (targetBldg ? targetBldg.size * 0.5 : 0.25)) {
             const firingRoute = this.findNavalFiringRoute(u, goal, targetBldg ? targetBldg.size * 0.5 : 0.25);
@@ -901,7 +926,7 @@ export class GameSimulation {
           u.attackMove = false;
           u.attackMoveTarget = undefined;
           u.targetPos = route?.target ?? goal;
-          u.path = route?.path ?? (def.isNaval ? undefined : this.findPath(u.x, u.y, goal.x, goal.y, Boolean(def.isFlying)));
+          u.path = route?.path ?? (def.isNaval ? undefined : this.findPath(u.x, u.y, goal.x, goal.y, Boolean(def.isFlying), false, this.hasBuiltDock(playerId)));
           orderedCount++;
         }
         if (orderedCount === 0 && rejectedNavalCount > 0) return 'No navigable firing position for selected ships';
@@ -1241,6 +1266,9 @@ export class GameSimulation {
             originBuildingId: originId,
             returning: false,
             hasDropped: false,
+            passesLeft: u.type === 'bomber' ? 3 : 1,
+            orbitAngle: 0,
+            dropCooldown: 0,
           };
           u.targetPos = { x: tx, y: ty };
           u.path = [{ x: tx, y: ty }];
@@ -2063,40 +2091,74 @@ export class GameSimulation {
         })()
       : { x: u.airStrike.targetX, y: u.airStrike.targetY };
 
+    const dropPayload = () => {
+      const dmg = this.getUnitAttack(owner, u.type);
+      const splash = def.splashRadius ?? 1.2;
+      for (const eu of Array.from(this.units.values())) {
+        if (eu.ownerId !== owner.id && owner.atWarWith.includes(eu.ownerId) && dist(eu.x, eu.y, u.airStrike!.targetX, u.airStrike!.targetY) <= splash) {
+          const mult = def.counters[eu.type] ?? 1;
+          this.damageUnit(eu, dmg * mult, owner.id, u.type);
+        }
+      }
+      for (const eb of Array.from(this.buildings.values())) {
+        if (eb.ownerId !== owner.id && owner.atWarWith.includes(eb.ownerId)) {
+          const bc = buildingCenter(eb);
+          if (dist(bc.x, bc.y, u.airStrike!.targetX, u.airStrike!.targetY) <= splash + eb.size * 0.5) {
+            this.damageBuilding(eb, dmg * (def.counters.building ?? 1), owner.id);
+          }
+        }
+      }
+      this.pushEvent({ kind: 'cannon_boom', x: u.airStrike!.targetX, y: u.airStrike!.targetY, ownerId: owner.id });
+      this.pushEvent({ kind: 'scorch', x: u.airStrike!.targetX, y: u.airStrike!.targetY });
+      if (!owner.isBot) {
+        this.pushEvent({
+          kind: 'floating_text',
+          x: u.airStrike!.targetX,
+          y: u.airStrike!.targetY - 0.5,
+          ownerId: owner.id,
+          text: u.type === 'bomber' ? 'Bombs Away!' : 'Strafing!',
+          color: u.type === 'bomber' ? '#fb923c' : '#facc15',
+        });
+      }
+      u.airStrike!.hasDropped = true;
+    };
+
+    // Bomber orbiting multi-pass strike before returning to Airbase
+    if (!u.airStrike.returning && u.type === 'bomber' && u.airStrike.hasDropped && (u.airStrike.passesLeft ?? 0) > 0) {
+      const orbitR = 1.8;
+      u.airStrike.orbitAngle = (u.airStrike.orbitAngle ?? 0) + (def.speed / orbitR) * dt;
+      u.airStrike.dropCooldown = (u.airStrike.dropCooldown ?? 1.1) - dt;
+      const ox = clamp(target.x + Math.cos(u.airStrike.orbitAngle) * orbitR, 0.5, MAP_WIDTH - 0.5);
+      const oy = clamp(target.y + Math.sin(u.airStrike.orbitAngle) * orbitR, 0.5, MAP_HEIGHT - 0.5);
+      u.vx = (ox - u.x) / dt;
+      u.vy = (oy - u.y) / dt;
+      u.x = ox;
+      u.y = oy;
+      u.facing = u.airStrike.orbitAngle + Math.PI * 0.5;
+      if (u.airStrike.dropCooldown <= 0) {
+        dropPayload();
+        u.airStrike.passesLeft = (u.airStrike.passesLeft ?? 1) - 1;
+        u.airStrike.dropCooldown = 1.1;
+        if ((u.airStrike.passesLeft ?? 0) <= 0) {
+          u.airStrike.returning = true;
+        }
+      }
+      return;
+    }
+
     const d = dist(u.x, u.y, target.x, target.y);
     if (d <= def.speed * dt + 0.4) {
       if (!u.airStrike.returning) {
-        // Drop payload
-        const dmg = this.getUnitAttack(owner, u.type);
-        const splash = def.splashRadius ?? 1.2;
-        for (const eu of Array.from(this.units.values())) {
-          if (eu.ownerId !== owner.id && owner.atWarWith.includes(eu.ownerId) && dist(eu.x, eu.y, target.x, target.y) <= splash) {
-            const mult = def.counters[eu.type] ?? 1;
-            this.damageUnit(eu, dmg * mult, owner.id, u.type);
-          }
+        dropPayload();
+        if (u.type === 'bomber') {
+          const remaining = Math.max(0, (u.airStrike.passesLeft ?? 3) - 1);
+          u.airStrike.passesLeft = remaining;
+          u.airStrike.orbitAngle = Math.atan2(u.y - target.y, u.x - target.x);
+          u.airStrike.dropCooldown = 1.1;
+          if (remaining <= 0) u.airStrike.returning = true;
+        } else {
+          u.airStrike.returning = true;
         }
-        for (const eb of Array.from(this.buildings.values())) {
-          if (eb.ownerId !== owner.id && owner.atWarWith.includes(eb.ownerId)) {
-            const bc = buildingCenter(eb);
-            if (dist(bc.x, bc.y, target.x, target.y) <= splash + eb.size * 0.5) {
-              this.damageBuilding(eb, dmg * (def.counters.building ?? 1), owner.id);
-            }
-          }
-        }
-        this.pushEvent({ kind: 'cannon_boom', x: target.x, y: target.y, ownerId: owner.id });
-        this.pushEvent({ kind: 'scorch', x: target.x, y: target.y });
-        if (!owner.isBot) {
-          this.pushEvent({
-            kind: 'floating_text',
-            x: target.x,
-            y: target.y - 0.5,
-            ownerId: owner.id,
-            text: u.type === 'bomber' ? 'Bombs Away!' : 'Strafing!',
-            color: u.type === 'bomber' ? '#fb923c' : '#facc15',
-          });
-        }
-        u.airStrike.returning = true;
-        u.airStrike.hasDropped = true;
       } else {
         u.state = 'idle';
         u.airStrike = undefined;
@@ -2182,7 +2244,7 @@ export class GameSimulation {
     // Attack-move units engage nearby enemies while following their destination.
     if (u.state === 'move' && u.targetPos) {
       if (u.attackMove && def.isCombat && u.attackCooldown <= 0) {
-        const enemyUnit = this.findNearestEnemyUnit(owner, u.x, u.y, Math.max(def.range + 1.5, 3.8), Boolean(def.isNaval));
+        const enemyUnit = this.findNearestEnemyUnit(owner, u.x, u.y, Math.max(def.range + 1.5, 3.8), Boolean(def.isNaval), Boolean(def.canTargetAir));
         if (enemyUnit) {
           const d = dist(u.x, u.y, enemyUnit.x, enemyUnit.y);
           if (d <= def.range + 0.3) {
@@ -2246,7 +2308,7 @@ export class GameSimulation {
 
     // Idle auto-acquire nearby enemies
     if (def.isCombat && u.attackCooldown <= 0) {
-      const enemyUnit = this.findNearestEnemyUnit(owner, u.x, u.y, Math.max(def.range + 1.5, 3.8), Boolean(def.isNaval));
+      const enemyUnit = this.findNearestEnemyUnit(owner, u.x, u.y, Math.max(def.range + 1.5, 3.8), Boolean(def.isNaval), Boolean(def.canTargetAir));
       if (enemyUnit) {
         const d = dist(u.x, u.y, enemyUnit.x, enemyUnit.y);
         if (d <= def.range + 0.3) {
@@ -2292,13 +2354,14 @@ export class GameSimulation {
     // Autonomous random exploration for idle Scouts
     if (u.type === 'scout' && u.state === 'idle') {
       if (Math.random() < 0.08) {
+        const canEmbark = this.hasBuiltDock(owner.id);
         for (let attempt = 0; attempt < 16; attempt++) {
           const rx = Math.floor(Math.random() * MAP_WIDTH);
           const ry = Math.floor(Math.random() * MAP_HEIGHT);
-          if (!this.isWalkable(rx, ry, false)) continue;
+          if (!this.isWalkable(rx, ry, false, false) && !(canEmbark && this.mapData.tiles[ry * MAP_WIDTH + rx] === 'water')) continue;
           const d = dist(u.x, u.y, rx + 0.5, ry + 0.5);
           if (d < 8) continue;
-          const path = this.findPath(u.x, u.y, rx + 0.5, ry + 0.5, false);
+          const path = this.findPath(u.x, u.y, rx + 0.5, ry + 0.5, false, false, canEmbark);
           if (path.length > 0) {
             u.state = 'move';
             u.targetPos = { x: rx + 0.5, y: ry + 0.5 };
@@ -2469,20 +2532,31 @@ export class GameSimulation {
   }
 
   private moveAlongPath(u: UnitState, fallbackTarget: Vec2, speed: number, dt: number): boolean {
+    const def = UNITS[u.type];
+    const isLand = !def.isNaval && !def.isFlying;
+    const curTile = this.mapData.tiles[clamp(Math.floor(u.y), 0, MAP_HEIGHT - 1) * MAP_WIDTH + clamp(Math.floor(u.x), 0, MAP_WIDTH - 1)];
+    const embarked = isLand && curTile === 'water';
+    u.embarked = embarked;
+    const effectiveSpeed = embarked ? speed * 0.68 : speed;
+
     const wp = u.path && u.path.length > 0 ? u.path[0] : fallbackTarget;
     const d = dist(u.x, u.y, wp.x, wp.y);
-    if (d <= speed * dt + 0.1) {
+    if (d <= effectiveSpeed * dt + 0.1) {
       u.x = wp.x;
       u.y = wp.y;
+      const newTile = this.mapData.tiles[clamp(Math.floor(u.y), 0, MAP_HEIGHT - 1) * MAP_WIDTH + clamp(Math.floor(u.x), 0, MAP_WIDTH - 1)];
+      u.embarked = isLand && newTile === 'water';
       if (u.path && u.path.length > 0) u.path.shift();
       return !u.path || u.path.length === 0;
     }
     const nx = (wp.x - u.x) / d;
     const ny = (wp.y - u.y) / d;
-    u.vx = nx * speed;
-    u.vy = ny * speed;
+    u.vx = nx * effectiveSpeed;
+    u.vy = ny * effectiveSpeed;
     u.x = clamp(u.x + u.vx * dt, 0.35, MAP_WIDTH - 0.35);
     u.y = clamp(u.y + u.vy * dt, 0.35, MAP_HEIGHT - 0.35);
+    const nextTile = this.mapData.tiles[clamp(Math.floor(u.y), 0, MAP_HEIGHT - 1) * MAP_WIDTH + clamp(Math.floor(u.x), 0, MAP_WIDTH - 1)];
+    u.embarked = isLand && nextTile === 'water';
     u.facing = Math.atan2(ny, nx);
     return false;
   }

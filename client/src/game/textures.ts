@@ -884,6 +884,24 @@ export function drawUnitSprite(
       ctx.fillRect(-5, -2, 10, 4);
       break;
     }
+    case 'anti_air': {
+      ctx.rotate(u.facing);
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(-10, -7, 20, 14);
+      ctx.fillStyle = '#475569';
+      ctx.beginPath();
+      ctx.arc(-1, 0, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(0, -2.5);
+      ctx.lineTo(13, -6);
+      ctx.moveTo(0, 2.5);
+      ctx.lineTo(13, -1);
+      ctx.stroke();
+      break;
+    }
     case 'cavalry': {
       if (age >= 5) {
         // Tank silhouette

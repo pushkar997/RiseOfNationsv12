@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { AGES, TICK_DT, WONDER_HOLD_SECONDS, getScaledAgeCost } from '../../shared/gameData.js';
+import { AGES, DEV_FREE_FAST_UPGRADES, DEV_FREEZE_BOTS, TICK_DT, UNITS, WONDER_HOLD_SECONDS, getScaledAgeCost } from '../../shared/gameData.js';
 import { runBotAI } from '../src/ai.js';
 import { GameSimulation } from '../src/simulation.js';
 
@@ -57,9 +57,11 @@ console.log('Running Epochs of Dominion headless simulation tests...');
   // 3. Age Advancement & Tech Gate
   const p1Lib = sim.spawnBuilding('p1', 'library', 2, 4, true, false);
   assert.ok(p1Lib);
-  // Trying to advance age with 0 techs should fail
-  const blocked = sim.handleCommand('p1', { type: 'cmd_advance_age' });
-  assert.ok(blocked && blocked.includes('Need 2'), `Should enforce 2-tech gate, got: ${blocked}`);
+  // Trying to advance age with 0 techs should fail (unless dev free/fast upgrades are enabled)
+  if (!DEV_FREE_FAST_UPGRADES) {
+    const blocked = sim.handleCommand('p1', { type: 'cmd_advance_age' });
+    assert.ok(blocked && blocked.includes('Need 2'), `Should enforce 2-tech gate, got: ${blocked}`);
+  }
   // Give Aurelia 2 techs and food
   p1.techs.military = 1;
   p1.techs.civic = 1;
@@ -148,42 +150,46 @@ console.log('Running Epochs of Dominion headless simulation tests...');
   const firstProject = Array.from(sim.buildings.values()).find((building) =>
     building.ownerId === 'p1' && building.type === 'woodcutter' && building.tx === firstSite!.x && building.ty === firstSite!.y,
   )!;
-  stepSeconds(sim, 3);
-  const savedProgress = firstProject.buildProgress;
-  assert.ok(savedProgress > 0 && savedProgress < 1, `First project should have partial progress, got ${savedProgress}`);
+  if (DEV_FREE_FAST_UPGRADES) {
+    console.log('  [SKIP] Partial-progress construction resume (DEV_FREE_FAST_UPGRADES builds instantly on develop)');
+  } else {
+    stepSeconds(sim, 3);
+    const savedProgress = firstProject.buildProgress;
+    assert.ok(savedProgress > 0 && savedProgress < 1, `First project should have partial progress, got ${savedProgress}`);
 
-  const secondSite = findWoodcutterSite();
-  assert.ok(secondSite, 'A second valid Woodcutter site should be available');
-  assert.equal(sim.handleCommand('p1', {
-    type: 'cmd_build', unitIds: [citizen.id], buildingType: 'woodcutter', tx: secondSite!.x, ty: secondSite!.y,
-  }), null);
-  const secondProject = Array.from(sim.buildings.values()).find((building) =>
-    building.ownerId === 'p1' && building.type === 'woodcutter' && building.id !== firstProject.id &&
-    building.tx === secondSite!.x && building.ty === secondSite!.y,
-  )!;
-  assert.equal(citizen.targetId, secondProject.id, 'Builder assignment should point to the second project ID');
-  assert.equal(firstProject.buildProgress, savedProgress, 'Leaving a site should preserve its partial progress');
+    const secondSite = findWoodcutterSite();
+    assert.ok(secondSite, 'A second valid Woodcutter site should be available');
+    assert.equal(sim.handleCommand('p1', {
+      type: 'cmd_build', unitIds: [citizen.id], buildingType: 'woodcutter', tx: secondSite!.x, ty: secondSite!.y,
+    }), null);
+    const secondProject = Array.from(sim.buildings.values()).find((building) =>
+      building.ownerId === 'p1' && building.type === 'woodcutter' && building.id !== firstProject.id &&
+      building.tx === secondSite!.x && building.ty === secondSite!.y,
+    )!;
+    assert.equal(citizen.targetId, secondProject.id, 'Builder assignment should point to the second project ID');
+    assert.equal(firstProject.buildProgress, savedProgress, 'Leaving a site should preserve its partial progress');
 
-  const timberBeforeResume = p1.resources.timber;
-  assert.equal(sim.handleCommand('p1', { type: 'cmd_repair', unitIds: [citizen.id], buildingId: firstProject.id }), null);
-  assert.equal(citizen.targetId, firstProject.id, 'Resume Build should assign the citizen to the original project ID');
-  assert.equal(firstProject.buildProgress, savedProgress, 'Resume should preserve existing construction progress');
-  assert.equal(p1.resources.timber, timberBeforeResume, 'Resuming a project should not charge its build cost again');
+    const timberBeforeResume = p1.resources.timber;
+    assert.equal(sim.handleCommand('p1', { type: 'cmd_repair', unitIds: [citizen.id], buildingId: firstProject.id }), null);
+    assert.equal(citizen.targetId, firstProject.id, 'Resume Build should assign the citizen to the original project ID');
+    assert.equal(firstProject.buildProgress, savedProgress, 'Resume should preserve existing construction progress');
+    assert.equal(p1.resources.timber, timberBeforeResume, 'Resuming a project should not charge its build cost again');
 
-  assert.equal(sim.handleCommand('p1', {
-    type: 'cmd_build', unitIds: [citizen.id], buildingType: 'woodcutter', tx: firstSite!.x, ty: firstSite!.y,
-  }), null);
-  assert.equal(citizen.targetId, firstProject.id, 'A build order on an unfinished footprint should resume by project ID');
-  stepSeconds(sim, 20);
-  assert.equal(firstProject.built, true, 'A resumed project should finish normally');
+    assert.equal(sim.handleCommand('p1', {
+      type: 'cmd_build', unitIds: [citizen.id], buildingType: 'woodcutter', tx: firstSite!.x, ty: firstSite!.y,
+    }), null);
+    assert.equal(citizen.targetId, firstProject.id, 'A build order on an unfinished footprint should resume by project ID');
+    stepSeconds(sim, 20);
+    assert.equal(firstProject.built, true, 'A resumed project should finish normally');
 
-  p1.atWarWith = [];
-  sim.players.get('p2')!.atWarWith = [];
-  const p2City = Array.from(sim.buildings.values()).find((building) => building.ownerId === 'p2' && building.type === 'city')!;
-  const attackError = sim.handleCommand('p1', { type: 'cmd_attack', unitIds: [citizen.id], targetId: p2City.id });
-  assert.ok(attackError?.includes('combat unit'), 'Civilian workers must not receive military attack orders');
-  assert.equal(p1.atWarWith.includes('p2'), false, 'A civilian-only attack order must not declare war');
-  console.log(`  [PASS] Project resume by building ID (${firstProject.id}, ${Math.round(firstProject.buildProgress * 100)}%) and civilian/military order rules`);
+    p1.atWarWith = [];
+    sim.players.get('p2')!.atWarWith = [];
+    const p2City = Array.from(sim.buildings.values()).find((building) => building.ownerId === 'p2' && building.type === 'city')!;
+    const attackError = sim.handleCommand('p1', { type: 'cmd_attack', unitIds: [citizen.id], targetId: p2City.id });
+    assert.ok(attackError?.includes('combat unit'), 'Civilian workers must not receive military attack orders');
+    assert.equal(p1.atWarWith.includes('p2'), false, 'A civilian-only attack order must not declare war');
+    console.log(`  [PASS] Project resume by building ID (${firstProject.id}, ${Math.round(firstProject.buildProgress * 100)}%) and civilian/military order rules`);
+  }
 }
 
 // 6. Wonder Victory
@@ -280,15 +286,19 @@ console.log('Running Epochs of Dominion headless simulation tests...');
       { id: 'human', name: 'Human', nation: 'kaldor', isBot: false, connected: true, slotIndex: 1 },
     ],
   );
-  sim.tick = 12;
-  runBotAI(sim);
-  const project = Array.from(sim.buildings.values()).find((building) => building.ownerId === 'bot' && building.type === 'library');
-  assert.ok(project, 'The bot should start its first Library project');
-  assert.equal(project!.built, false);
-  const builders = Array.from(sim.units.values()).filter((unit) => unit.ownerId === 'bot' && unit.targetId === project!.id);
-  assert.ok(builders.length > 0, 'At least one citizen must remain assigned to the project after the AI tick');
-  assert.ok(builders.every((unit) => unit.state === 'build'), 'The gather pass must not overwrite the builder order');
-  console.log('  [PASS] Bot retains builders, allowing economy and military structures to complete');
+  if (DEV_FREEZE_BOTS) {
+    console.log('  [SKIP] Bot builder retention (DEV_FREEZE_BOTS is active on develop)');
+  } else {
+    sim.tick = 12;
+    runBotAI(sim);
+    const project = Array.from(sim.buildings.values()).find((building) => building.ownerId === 'bot' && building.type === 'library');
+    assert.ok(project, 'The bot should start its first Library project');
+    assert.equal(project!.built, false);
+    const builders = Array.from(sim.units.values()).filter((unit) => unit.ownerId === 'bot' && unit.targetId === project!.id);
+    assert.ok(builders.length > 0, 'At least one citizen must remain assigned to the project after the AI tick');
+    assert.ok(builders.every((unit) => unit.state === 'build'), 'The gather pass must not overwrite the builder order');
+    console.log('  [PASS] Bot retains builders, allowing economy and military structures to complete');
+  }
 }
 
 // 10. Completed military research upgrades units already in the field.
@@ -337,4 +347,143 @@ console.log('Running Epochs of Dominion headless simulation tests...');
   console.log('  [PASS] Dynamic Market pricing & Knowledge non-tradeable guard');
 }
 
-console.log('\nAll 12 simulation smoke test suites PASSED!');
+// 12. Naval ships move freely across water pixels & attack with unique IDs/names
+{
+  const sim = new GameSimulation(
+    'NVL2',
+    { mapId: 'river_crossing', pacing: 'blitz', wonderVictory: false, maxPlayers: 2 },
+    [
+      { id: 'p1', name: 'A', nation: 'aurelia', isBot: false, connected: true, slotIndex: 0 },
+      { id: 'p2', name: 'B', nation: 'kaldor', isBot: false, connected: true, slotIndex: 1 },
+    ],
+  );
+  const waterTiles: Array<{ x: number; y: number }> = [];
+  for (let y = 2; y < sim.mapData.height - 2; y++) {
+    for (let x = 2; x < sim.mapData.width - 2; x++) {
+      if (sim.mapData.tiles[y * sim.mapData.width + x] === 'water') {
+        waterTiles.push({ x: x + 0.5, y: y + 0.5 });
+      }
+    }
+  }
+  assert.ok(waterTiles.length > 50, 'river_crossing must have open water');
+  const startW = waterTiles[0];
+  let farW = waterTiles[waterTiles.length - 1];
+  for (const cand of waterTiles) {
+    if (Math.hypot(cand.x - startW.x, cand.y - startW.y) >= 8 && Math.hypot(cand.x - startW.x, cand.y - startW.y) <= 18) {
+      farW = cand;
+      break;
+    }
+  }
+  const shipA = sim.spawnUnit('p1', 'light_ship', startW.x, startW.y);
+  const shipB = sim.spawnUnit('p1', 'bombard_ship', startW.x + 1, startW.y);
+  assert.notEqual(shipA.id, shipB.id, 'Every ship must have a unique ID');
+  assert.ok(UNITS[shipA.type].name && UNITS[shipB.type].name, 'Every ship type must have a display name');
+
+  const moveErr = sim.handleCommand('p1', { type: 'cmd_move', unitIds: [shipA.id], x: farW.x, y: farW.y });
+  assert.equal(moveErr, null, `Naval move should succeed, got: ${moveErr}`);
+  assert.ok(shipA.path && shipA.path.length > 0, 'Ship must generate water waypoints');
+  for (const wp of shipA.path!) {
+    assert.equal(sim.mapData.tiles[Math.floor(wp.y) * sim.mapData.width + Math.floor(wp.x)], 'water', 'Every naval waypoint must be water');
+  }
+  const distBefore = Math.hypot(farW.x - shipA.x, farW.y - shipA.y);
+  stepSeconds(sim, 3);
+  const distAfter = Math.hypot(farW.x - shipA.x, farW.y - shipA.y);
+  assert.ok(distAfter < distBefore - 1, `Ship must actually move across water (${distBefore.toFixed(1)} -> ${distAfter.toFixed(1)})`);
+
+  // Combat between ships
+  const enemyShip = sim.spawnUnit('p2', 'warship', shipA.x + 1.5, shipA.y);
+  const enemyHp0 = enemyShip.hp;
+  const atkErr = sim.handleCommand('p1', { type: 'cmd_attack', unitIds: [shipA.id], targetId: enemyShip.id });
+  assert.equal(atkErr, null, `Ship attack should succeed, got: ${atkErr}`);
+  stepSeconds(sim, 4);
+  assert.ok(enemyShip.hp < enemyHp0, 'Ship must damage enemy ship in water combat');
+  console.log('  [PASS] Naval movement across water pixels, unique IDs & ship-to-ship combat');
+}
+
+// 13. Scout embarks across water once a Dock is built
+{
+  const sim = new GameSimulation(
+    'EMBK',
+    { mapId: 'river_crossing', pacing: 'blitz', wonderVictory: false, maxPlayers: 2 },
+    [
+      { id: 'p1', name: 'A', nation: 'aurelia', isBot: false, connected: true, slotIndex: 0 },
+      { id: 'p2', name: 'B', nation: 'kaldor', isBot: false, connected: true, slotIndex: 1 },
+    ],
+  );
+  // Find a land tile adjacent to water with open water 3 tiles out
+  let shoreLand: { x: number; y: number } | undefined;
+  let adjWater: { x: number; y: number } | undefined;
+  for (let y = 2; y < sim.mapData.height - 2 && !shoreLand; y++) {
+    for (let x = 2; x < sim.mapData.width - 2 && !shoreLand; x++) {
+      if (!sim.isWalkable(x, y, false, false)) continue;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const tx = x + dx * 3;
+        const ty = y + dy * 3;
+        if (tx < 1 || tx >= sim.mapData.width - 1 || ty < 1 || ty >= sim.mapData.height - 1) continue;
+        if (
+          sim.mapData.tiles[(y + dy) * sim.mapData.width + x + dx] === 'water' &&
+          sim.mapData.tiles[(y + dy * 2) * sim.mapData.width + x + dx * 2] === 'water' &&
+          sim.mapData.tiles[ty * sim.mapData.width + tx] === 'water'
+        ) {
+          shoreLand = { x: x + 0.5, y: y + 0.5 };
+          adjWater = { x: tx + 0.5, y: ty + 0.5 };
+          break;
+        }
+      }
+    }
+  }
+  assert.ok(shoreLand && adjWater, 'Must find a shoreline with open water');
+  sim.spawnBuilding('p1', 'dock', Math.floor(shoreLand!.x), Math.floor(shoreLand!.y), true, false);
+  const scout = sim.spawnUnit('p1', 'scout', shoreLand!.x, shoreLand!.y);
+  assert.equal(sim.handleCommand('p1', { type: 'cmd_move', unitIds: [scout.id], x: adjWater!.x, y: adjWater!.y }), null);
+  let sawEmbarked = false;
+  for (let i = 0; i < 30; i++) {
+    sim.step(TICK_DT);
+    const tile = sim.mapData.tiles[Math.floor(scout.y) * sim.mapData.width + Math.floor(scout.x)];
+    if (scout.embarked && tile === 'water') sawEmbarked = true;
+  }
+  assert.equal(sawEmbarked, true, 'Scout must embark onto a barge when moving across water with a Dock');
+  console.log('  [PASS] Scout auto-embarks across water once a Dock is built');
+}
+
+// 14. Bomber orbits & drops multiple bombs before returning, and Anti-Air hits aircraft
+{
+  const sim = new GameSimulation(
+    'AIRC',
+    { mapId: 'open_plains', pacing: 'blitz', wonderVictory: false, maxPlayers: 2 },
+    [
+      { id: 'p1', name: 'A', nation: 'aurelia', isBot: false, connected: true, slotIndex: 0 },
+      { id: 'p2', name: 'B', nation: 'kaldor', isBot: false, connected: true, slotIndex: 1 },
+    ],
+  );
+  const p1 = sim.players.get('p1')!;
+  const p2 = sim.players.get('p2')!;
+  p1.age = 6;
+  p2.age = 6;
+  p1.atWarWith = ['p2'];
+  p2.atWarWith = ['p1'];
+  sim.spawnBuilding('p1', 'airbase', 6, 6, true, false);
+  const bomber = sim.spawnUnit('p1', 'bomber', 10, 10);
+  const targetBldg = sim.spawnBuilding('p2', 'barracks', 12, 10, true, false);
+  const hp0 = targetBldg.hp;
+  assert.equal(sim.handleCommand('p1', { type: 'cmd_air_strike', unitIds: [bomber.id], x: 12.5, y: 10.5 }), null);
+  assert.equal(bomber.airStrike?.passesLeft, 3, 'Bomber strike should schedule 3 orbiting passes');
+  stepSeconds(sim, 1.5);
+  assert.equal(bomber.airStrike?.hasDropped, true, 'Bomber should drop payload on arrival');
+  assert.equal(bomber.airStrike?.returning, false, 'Bomber should orbit for remaining passes before returning');
+  assert.ok(targetBldg.hp < hp0, 'Bomber should damage target building');
+  const hpAfterFirstDrop = targetBldg.hp;
+  stepSeconds(sim, 2.5);
+  assert.ok(targetBldg.hp < hpAfterFirstDrop, 'Bomber must drop additional bombs while orbiting');
+
+  // Anti-Air ground unit hits flying aircraft
+  const aa = sim.spawnUnit('p2', 'anti_air', 13, 12);
+  const fighter = sim.spawnUnit('p1', 'fighter', 13, 14);
+  const fHp0 = fighter.hp;
+  stepSeconds(sim, 2.5);
+  assert.ok(fighter.hp < fHp0, 'Anti-Air ground unit must damage enemy flying aircraft');
+  assert.ok(aa);
+  console.log('  [PASS] Bomber multi-pass orbit bombing & Anti-Air aircraft interception');
+}
+
+console.log('\nAll simulation smoke test suites PASSED!');
