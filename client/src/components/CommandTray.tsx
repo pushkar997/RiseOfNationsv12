@@ -32,7 +32,7 @@ interface CommandTrayProps {
   selectedBuildingId: string | null;
   activeBuildMode: BuildingType | null;
   onEnterBuildMode: (type: BuildingType | null) => void;
-  onEnterTargetMode: (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'attack_move' | null, siloId?: string) => void;
+  onEnterTargetMode: (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'attack_move' | 'move' | null, siloId?: string) => void;
   onOpenTech: () => void;
   send: (msg: ClientMessage) => void;
 }
@@ -350,6 +350,24 @@ export function CommandTray({
               </div>
             </div>
             <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => {
+                  audioEngine.play('ui_click');
+                  onEnterTargetMode('move');
+                }}
+                className="hud-btn px-3 py-1.5 rounded-lg text-[11px] font-bold text-sky-200"
+              >
+                Move
+              </button>
+              <button
+                onClick={() => {
+                  audioEngine.play('ui_click');
+                  send({ type: 'cmd_stop', unitIds: [singleTransport.id] });
+                }}
+                className="hud-btn px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-stone-200"
+              >
+                Stop
+              </button>
               <button
                 disabled={!singleTransport.passengerIds || singleTransport.passengerIds.length === 0}
                 onClick={() => {

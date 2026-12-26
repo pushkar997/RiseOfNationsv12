@@ -135,7 +135,7 @@ export class GameRenderer {
   public boxSelect: { x0: number; y0: number; x1: number; y1: number } | null = null;
   public holdRing: { x: number; y: number; progress: number } | null = null;
   public buildMode: { type: BuildingType; hoverTx: number; hoverTy: number; issue?: string | null; hint?: string | null; labelWidth?: number } | null = null;
-  public targetMode: { kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'attack_move'; hoverX: number; hoverY: number } | null = null;
+  public targetMode: { kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'attack_move' | 'move'; hoverX: number; hoverY: number } | null = null;
 
   private shakeMag = 0;
   private whiteoutAlpha = 0;

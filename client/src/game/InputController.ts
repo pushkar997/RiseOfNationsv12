@@ -228,13 +228,32 @@ export class InputController {
     if (this.renderer.targetMode) {
       this.consumedPointers.add(e.pointerId);
       const w = this.renderer.screenToWorld(pos.x, pos.y);
-      if (this.renderer.targetMode.kind === 'air_strike') {
+      if (this.renderer.targetMode.kind === 'attack_move') {
+        this.cb.send({
+          type: 'cmd_attack_move',
+          unitIds: Array.from(this.renderer.selectedUnitIds),
+          x: w.tx,
+          y: w.ty,
+        });
+        this.cb.onWarAction();
+        this.cb.onSfx('attack_order');
+      } else if (this.renderer.targetMode.kind === 'move') {
+        this.cb.send({
+          type: 'cmd_move',
+          unitIds: Array.from(this.renderer.selectedUnitIds),
+          x: w.tx,
+          y: w.ty,
+        });
+        this.cb.onSfx('move_order');
+      } else if (this.renderer.targetMode.kind === 'air_strike') {
         this.cb.send({
           type: 'cmd_air_strike',
           unitIds: Array.from(this.renderer.selectedUnitIds),
           x: w.tx,
           y: w.ty,
         });
+        this.cb.onWarAction();
+        this.cb.onSfx('attack_order');
       } else {
         const siloId = this.cb.getActiveMissileSilo();
         if (siloId) {
@@ -246,9 +265,9 @@ export class InputController {
             y: w.ty,
           });
         }
+        this.cb.onWarAction();
+        this.cb.onSfx('attack_order');
       }
-      this.cb.onWarAction();
-      this.cb.onSfx('attack_order');
       this.renderer.targetMode = null;
       this.cb.onTargetFired();
       return;

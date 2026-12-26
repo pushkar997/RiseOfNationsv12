@@ -751,9 +751,16 @@ export class GameSimulation {
   }
 
   private findNavalRoute(startX: number, startY: number, goalX: number, goalY: number): { path: Vec2[]; target: Vec2 } | null {
-    const startTileX = Math.floor(startX);
-    const startTileY = Math.floor(startY);
-    if (!this.isWalkable(startTileX, startTileY, false, true)) return null;
+    let startTileX = Math.floor(startX);
+    let startTileY = Math.floor(startY);
+    if (!this.isWalkable(startTileX, startTileY, false, true)) {
+      const rescued = this.findNearestWaterTile(startX, startY, 8);
+      if (!rescued) return null;
+      startX = rescued.x;
+      startY = rescued.y;
+      startTileX = Math.floor(startX);
+      startTileY = Math.floor(startY);
+    }
 
     const goalTileX = Math.floor(goalX);
     const goalTileY = Math.floor(goalY);
@@ -801,6 +808,13 @@ export class GameSimulation {
           const tx = clamp(msg.x, 0.5, MAP_WIDTH - 0.5);
           const ty = clamp(msg.y, 0.5, MAP_HEIGHT - 0.5);
           if (def.isNaval) {
+            if (!this.isWalkable(Math.floor(u.x), Math.floor(u.y), false, true)) {
+              const water = this.findNearestWaterTile(u.x, u.y, 8);
+              if (water) {
+                u.x = water.x;
+                u.y = water.y;
+              }
+            }
             const route = this.findNavalRoute(u.x, u.y, tx, ty);
             if (!route) {
               rejectedNavalCount++;
@@ -860,6 +874,13 @@ export class GameSimulation {
           const tx = clamp(msg.x, 0.5, MAP_WIDTH - 0.5);
           const ty = clamp(msg.y, 0.5, MAP_HEIGHT - 0.5);
           if (def.isNaval) {
+            if (!this.isWalkable(Math.floor(u.x), Math.floor(u.y), false, true)) {
+              const water = this.findNearestWaterTile(u.x, u.y, 8);
+              if (water) {
+                u.x = water.x;
+                u.y = water.y;
+              }
+            }
             const route = this.findNavalRoute(u.x, u.y, tx, ty);
             if (!route) {
               rejectedNavalCount++;
@@ -2047,7 +2068,77 @@ export class GameSimulation {
         u.targetPos = undefined;
         u.path = undefined;
       }
+      return;
     }
+
+    if (u.state === 'idle') {
+      this.assignIdleCitizenWork(u, owner);
+    }
+  }
+
+  private assignIdleCitizenWork(u: UnitState, owner: PlayerState) {
+    let bestBuild: BuildingState | undefined;
+    let bestBuildD = 14;
+    for (const b of this.buildings.values()) {
+      if (b.ownerId !== owner.id) continue;
+      if (b.built && b.hp >= b.maxHp) continue;
+      const bc = buildingCenter(b);
+      const d = dist(u.x, u.y, bc.x, bc.y);
+      if (d < bestBuildD) {
+        bestBuildD = d;
+        bestBuild = b;
+      }
+    }
+    if (bestBuild) {
+      const bc = buildingCenter(bestBuild);
+      u.state = 'build';
+      u.targetId = bestBuild.id;
+      u.targetPos = { x: bc.x, y: bc.y };
+      u.gatherResource = undefined;
+      u.gatherTimer = 0;
+      u.path = this.findPath(u.x, u.y, bc.x, bc.y, false);
+      return;
+    }
+
+    let bestGather: { x: number; y: number; resource: ResourceId; d: number } | undefined;
+    for (const b of this.buildings.values()) {
+      if (b.ownerId !== owner.id || !b.built) continue;
+      const resource: ResourceId | null =
+        b.type === 'farm' ? 'food' :
+        b.type === 'woodcutter' ? 'timber' :
+        b.type === 'mine' ? 'metal' :
+        b.type === 'oil_well' ? 'oil' : null;
+      if (!resource) continue;
+      const bc = buildingCenter(b);
+      const d = dist(u.x, u.y, bc.x, bc.y);
+      if (d <= 16 && (!bestGather || d < bestGather.d)) {
+        bestGather = { x: bc.x, y: bc.y, resource, d };
+      }
+    }
+    if (!bestGather) {
+      const x0 = Math.max(0, Math.floor(u.x) - 10);
+      const x1 = Math.min(MAP_WIDTH - 1, Math.floor(u.x) + 10);
+      const y0 = Math.max(0, Math.floor(u.y) - 10);
+      const y1 = Math.min(MAP_HEIGHT - 1, Math.floor(u.y) + 10);
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          const tile = this.mapData.tiles[y * MAP_WIDTH + x];
+          const resource: ResourceId | null =
+            tile === 'forest' ? 'timber' :
+            tile === 'mountain' ? 'metal' :
+            tile === 'oil_patch' ? 'oil' : null;
+          if (!resource) continue;
+          const d = dist(u.x, u.y, x + 0.5, y + 0.5);
+          if (!bestGather || d < bestGather.d) bestGather = { x: x + 0.5, y: y + 0.5, resource, d };
+        }
+      }
+    }
+    if (!bestGather) return;
+    u.state = 'gather';
+    u.gatherResource = bestGather.resource;
+    u.targetPos = { x: bestGather.x, y: bestGather.y };
+    u.gatherTimer = 0;
+    u.path = this.findPath(u.x, u.y, bestGather.x, bestGather.y, false);
   }
 
   private updateAircraft(u: UnitState, owner: PlayerState, dt: number) {

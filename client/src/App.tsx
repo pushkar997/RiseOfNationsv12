@@ -322,7 +322,7 @@ export function App() {
     }
   };
 
-  const enterTargetMode = (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'attack_move' | null, siloId?: string) => {
+  const enterTargetMode = (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'attack_move' | 'move' | null, siloId?: string) => {
     setTargetActive(kind);
     setActiveBuildMode(null);
     setBuildPreview({ issue: null, hint: null });
