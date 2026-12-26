@@ -1,6 +1,7 @@
 import {
   AGES,
   BUILDINGS,
+  DEV_FREEZE_BOTS,
   LIBRARY_TRACKS,
   MAP_HEIGHT,
   MAP_WIDTH,
@@ -10,6 +11,7 @@ import type { BuildingType, LibraryTrack, UnitType } from '../../shared/types.js
 import type { GameSimulation } from './simulation.js';
 
 export function runBotAI(sim: GameSimulation) {
+  if (DEV_FREEZE_BOTS) return;
   if (sim.phase !== 'playing') return;
   // Run AI decisions every 1.2s (12 ticks)
   if (sim.tick % 12 !== 0) return;

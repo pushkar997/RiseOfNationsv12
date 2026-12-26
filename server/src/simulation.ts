@@ -529,8 +529,12 @@ export class GameSimulation {
     return base;
   }
 
+  private isDevFast(player: PlayerState): boolean {
+    return DEV_FREE_FAST_UPGRADES && !player.isBot;
+  }
+
   private spend(player: PlayerState, cost: PartialResourceBag): boolean {
-    if (DEV_FREE_FAST_UPGRADES) return true;
+    if (this.isDevFast(player)) return true;
     if (!canAfford(player.resources, cost)) return false;
     for (const k of RESOURCE_IDS) {
       const v = cost[k] ?? 0;
@@ -928,7 +932,7 @@ export class GameSimulation {
       case 'cmd_build': {
         const def = BUILDINGS[msg.buildingType];
         if (!def) return 'Unknown building';
-        if (!DEV_FREE_FAST_UPGRADES && player.age < def.minAge) return `Requires ${AGES[def.minAge].name} Age`;
+        if (!this.isDevFast(player) && player.age < def.minAge) return `Requires ${AGES[def.minAge].name} Age`;
         if (msg.buildingType === 'wonder' && !this.wonderVictory) return 'Wonder victory disabled';
         if (!this.hasAvailableBuilder(playerId, msg.unitIds)) return 'Select a Citizen to build';
 
@@ -1049,7 +1053,7 @@ export class GameSimulation {
         const bDef = BUILDINGS[b.type];
         if (!bDef.trains.includes(msg.unitType)) return 'Cannot train that unit here';
         const uDef = UNITS[msg.unitType];
-        if (!DEV_FREE_FAST_UPGRADES && player.age < uDef.minAge) return `Requires ${AGES[uDef.minAge].name} Age`;
+        if (!this.isDevFast(player) && player.age < uDef.minAge) return `Requires ${AGES[uDef.minAge].name} Age`;
         if (b.queue.length >= 6) return 'Queue full';
 
         if (msg.unitType === 'caravan') {
@@ -1060,7 +1064,7 @@ export class GameSimulation {
           }
           const cost = getCaravanCost(player.caravansBuilt + queuedCaravans);
           if (!this.spend(player, cost)) return 'Insufficient resources for Caravan';
-          const trainTime = DEV_FREE_FAST_UPGRADES ? 1.5 : uDef.trainTime / (this.pacingMult * this.getTrainSpeedMult(player));
+          const trainTime = this.isDevFast(player) ? 1.5 : uDef.trainTime / (this.pacingMult * this.getTrainSpeedMult(player));
           b.queue.push({ id: this.genId('q'), kind: 'unit', targetId: 'caravan', progress: 0, duration: trainTime });
           return null;
         }
@@ -1073,7 +1077,7 @@ export class GameSimulation {
 
         if (player.pop + uDef.popCost > player.popCap) return 'Population cap reached';
         if (!this.spend(player, uDef.cost)) return 'Insufficient resources';
-        const trainTime = DEV_FREE_FAST_UPGRADES ? 1.5 : uDef.trainTime / (this.pacingMult * this.getTrainSpeedMult(player));
+        const trainTime = this.isDevFast(player) ? 1.5 : uDef.trainTime / (this.pacingMult * this.getTrainSpeedMult(player));
         b.queue.push({ id: this.genId('q'), kind: 'unit', targetId: msg.unitType, progress: 0, duration: trainTime });
         return null;
       }
@@ -1095,7 +1099,7 @@ export class GameSimulation {
           kind: 'tech',
           targetId: `${msg.track}:${currentLvl + 1}`,
           progress: 0,
-          duration: DEV_FREE_FAST_UPGRADES ? 1.5 : nextDef.duration / speedMult,
+          duration: this.isDevFast(player) ? 1.5 : nextDef.duration / speedMult,
         });
         return null;
       }
@@ -1104,23 +1108,23 @@ export class GameSimulation {
         const b = this.buildings.get(msg.buildingId);
         if (!b || b.ownerId !== playerId || !b.built) return 'Building not ready';
         if (msg.techId === 'future_tech') {
-          if (!DEV_FREE_FAST_UPGRADES && player.age < 7) return 'Requires Information Age';
+          if (!this.isDevFast(player) && player.age < 7) return 'Requires Information Age';
           if (b.queue.some((q) => q.targetId === 'future_tech')) return 'Already researching';
           if (!this.spend(player, FUTURE_TECH_COST)) return 'Insufficient resources';
           const speedMult = NATIONS[player.nation].librarySpeedMult * this.getScienceResearchMult(player) * this.pacingMult;
-          b.queue.push({ id: this.genId('q'), kind: 'tech', targetId: 'future_tech', progress: 0, duration: DEV_FREE_FAST_UPGRADES ? 1.5 : 25 / speedMult });
+          b.queue.push({ id: this.genId('q'), kind: 'tech', targetId: 'future_tech', progress: 0, duration: this.isDevFast(player) ? 1.5 : 25 / speedMult });
           return null;
         }
         const tech = SPECIAL_TECHS[msg.techId];
         if (!tech) return 'Unknown tech';
         if (tech.building !== b.type) return 'Wrong building for tech';
-        if (!DEV_FREE_FAST_UPGRADES && player.age < tech.minAge) return `Requires ${AGES[tech.minAge].name} Age`;
+        if (!this.isDevFast(player) && player.age < tech.minAge) return `Requires ${AGES[tech.minAge].name} Age`;
         if (player.techs.special[tech.id]) return 'Already researched';
-        if (!DEV_FREE_FAST_UPGRADES && tech.requires && !player.techs.special[tech.requires]) return 'Requires prerequisite tech';
+        if (!this.isDevFast(player) && tech.requires && !player.techs.special[tech.requires]) return 'Requires prerequisite tech';
         if (b.queue.some((q) => q.targetId === tech.id)) return 'Already queued';
         if (!this.spend(player, tech.cost)) return 'Insufficient resources';
         const speedMult = this.getScienceResearchMult(player) * this.pacingMult;
-        b.queue.push({ id: this.genId('q'), kind: 'tech', targetId: `special:${tech.id}`, progress: 0, duration: DEV_FREE_FAST_UPGRADES ? 1.5 : tech.duration / speedMult });
+        b.queue.push({ id: this.genId('q'), kind: 'tech', targetId: `special:${tech.id}`, progress: 0, duration: this.isDevFast(player) ? 1.5 : tech.duration / speedMult });
         return null;
       }
 
@@ -1131,7 +1135,7 @@ export class GameSimulation {
         if (player.age >= 7) return 'Already at maximum Age';
         const nextAge = (player.age + 1) as AgeIndex;
         const ageDef = AGES[nextAge];
-        if (!DEV_FREE_FAST_UPGRADES && player.totalTechsCount < ageDef.techReq) {
+        if (!this.isDevFast(player) && player.totalTechsCount < ageDef.techReq) {
           return `Need ${ageDef.techReq} Library techs (have ${player.totalTechsCount})`;
         }
         const maxRivalAge = this.getMaxRivalAge(playerId);
@@ -1140,7 +1144,7 @@ export class GameSimulation {
         const speedMult = NATIONS[player.nation].librarySpeedMult * this.getScienceResearchMult(player) * this.pacingMult;
         player.advancingAge = true;
         player.ageProgress = 0;
-        player.ageResearchDuration = DEV_FREE_FAST_UPGRADES ? 1.5 : ageDef.researchTime / speedMult;
+        player.ageResearchDuration = this.isDevFast(player) ? 1.5 : ageDef.researchTime / speedMult;
         return null;
       }
 
@@ -1915,7 +1919,7 @@ export class GameSimulation {
       }
       if (!b.built) {
         const bDef = BUILDINGS[b.type];
-        const inc = DEV_FREE_FAST_UPGRADES ? dt / 1.5 : (dt * this.pacingMult) / bDef.buildTime;
+        const inc = this.isDevFast(owner) ? dt / 1.5 : (dt * this.pacingMult) / bDef.buildTime;
         b.buildProgress = Math.min(1, b.buildProgress + inc);
         b.hp = Math.min(b.maxHp, b.hp + b.maxHp * inc * 0.85);
         if (b.buildProgress >= 1) {

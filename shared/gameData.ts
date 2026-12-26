@@ -28,9 +28,12 @@ export const RECONNECT_WINDOW_MS = 60_000;
 export const MAX_FARMS_PER_CITY = 5;
 export const MAX_SCHOLARS_PER_UNIVERSITY = 7;
 
-// Develop-branch testing flag: makes builds, training, research & age-ups free and fast.
-// Flip to false before merging into main for balanced LAN play.
+// Develop-branch testing flags:
+// - DEV_FREE_FAST_UPGRADES: free & fast builds/training/research/age-ups (human players only).
+// - DEV_FREEZE_BOTS: pauses AI bots so you can test calmly without getting rushed.
+// Flip both to false before merging into main for balanced LAN play.
 export const DEV_FREE_FAST_UPGRADES = true;
+export const DEV_FREEZE_BOTS = true;
 
 export const RESOURCE_IDS: ResourceId[] = ['food', 'timber', 'metal', 'oil', 'wealth', 'knowledge'];
 export const TRADE_RESOURCES: TradeResourceId[] = ['food', 'timber', 'metal', 'oil'];
