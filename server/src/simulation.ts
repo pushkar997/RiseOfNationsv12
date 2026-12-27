@@ -3,6 +3,7 @@ import {
   BASE_MARKET_PRICES,
   BUILDINGS,
   CRUISE_MISSILE_COST,
+  DEV_FREE_CREATION,
   DEV_FREE_FAST_UPGRADES,
   FUTURE_TECH_COST,
   LIBRARY_TRACKS,
@@ -24,10 +25,23 @@ import {
   generateMap,
   getCaravanCost,
   getDistanceMultiplier,
+  getMarketCaravanHpMult,
+  getMarketCaravanIncomeMult,
+  getMarketCaravanSpeedMult,
+  getMarketExtraCaravanCap,
+  getMerchantIncomeMult,
+  getPlayerMarketPrices,
+  getAncientRuins,
+  getMaxCitiesForPlayer,
+  getRareResourceSites,
+  getWaterResourceNodes,
+  RARE_RESOURCE_INFO,
   getScaledAgeCost,
+  getUnitVision,
 } from '../../shared/gameData.js';
 import type {
   AgeIndex,
+  AncientRuin,
   BuildingState,
   BuildingType,
   CitySize,
@@ -38,6 +52,7 @@ import type {
   LobbySettings,
   MapData,
   MarketState,
+  RareResourceSite,
   MissileProjectile,
   NationId,
   PacingMode,
@@ -47,9 +62,15 @@ import type {
   ResourceId,
   RoadTileUpdate,
   TradeResourceId,
+  DiplomacyProposal,
+  DiplomacyProposalKind,
+  DiplomacyRelation,
+  TributeResourceId,
+  UnitAbilityId,
   UnitState,
   UnitType,
   Vec2,
+  WaterResourceNode,
   WinnerInfo,
 } from '../../shared/types.js';
 
@@ -61,6 +82,9 @@ export interface SimInitPlayer {
   connected: boolean;
   slotIndex: number;
 }
+
+/** Hard ceiling on population cap (base 25 + Military techs + building popBonus). */
+const MAX_POP_CAP = 250;
 
 function emptyBag(): ResourceBag {
   return { food: 0, timber: 0, metal: 0, oil: 0, wealth: 0, knowledge: 0 };
@@ -76,6 +100,18 @@ function clamp(v: number, lo: number, hi: number): number {
 
 function buildingCenter(b: BuildingState): Vec2 {
   return { x: b.tx + b.size * 0.5, y: b.ty + b.size * 0.5 };
+}
+
+function distToBuildingEdge(x: number, y: number, b: BuildingState): number {
+  const dx = Math.max(0, b.tx - x, x - (b.tx + b.size));
+  const dy = Math.max(0, b.ty - y, y - (b.ty + b.size));
+  return Math.hypot(dx, dy);
+}
+
+export function getBuildingMaxWorkers(type: BuildingType): number {
+  if (type === 'woodcutter' || type === 'mine') return 5;
+  if (type === 'farm' || type === 'oil_well') return 1;
+  return 0;
 }
 
 function citySizeBonus(sz?: CitySize): number {
@@ -104,6 +140,12 @@ export class GameSimulation {
   territory: string[] = new Array(MAP_WIDTH * MAP_HEIGHT).fill('');
   roads = new Set<string>(); // "x,y"
   pendingRoadUpdates: RoadTileUpdate[] = [];
+  rareResources: RareResourceSite[] = [];
+  waterResources: WaterResourceNode[] = [];
+  ancientRuins: AncientRuin[] = [];
+  armageddonCount = 10;
+  private exploredMaps = new Map<string, Uint8Array>();
+  private informerReveals: Array<{ ownerId: string; x: number; y: number; radius: number; expiresAt: number }> = [];
   market: MarketState;
 
   private events: GameEvent[] = [];
@@ -115,11 +157,244 @@ export class GameSimulation {
   private caravanSoundCooldown = new Map<string, number>();
   private landTileCount = 0;
 
+  // ===== Diplomacy (mutual treaties, relations, tribute) =====
+  diplomacyProposals: DiplomacyProposal[] = [];
+  private diplomacyRelations = new Map<string, number>();
+  private peaceOfferCooldownUntil = new Map<string, number>();
+  private nextProposalId = 1;
+  private static readonly PROPOSAL_LIFETIME_SEC = 90;
+  private static readonly BOT_RESPONSE_DELAY_SEC = 2;
+  private static readonly WAR_PEACE_COOLDOWN_SEC = 15;
+  private static readonly TRIBUTE_AMOUNTS = [100, 250, 500];
+  private static readonly TRIBUTE_RESOURCES: TributeResourceId[] = ['food', 'timber', 'wealth', 'metal', 'oil'];
+
+  private pairKey(a: string, b: string): string {
+    return a < b ? `${a}|${b}` : `${b}|${a}`;
+  }
+
+  getRelation(a: string, b: string): number {
+    return this.diplomacyRelations.get(this.pairKey(a, b)) ?? 0;
+  }
+
+  private adjustRelation(a: string, b: string, delta: number) {
+    const key = this.pairKey(a, b);
+    const next = Math.max(-100, Math.min(100, (this.diplomacyRelations.get(key) ?? 0) + delta));
+    this.diplomacyRelations.set(key, Math.round(next));
+  }
+
+  private diplomacyEvent(text: string, a: PlayerState, b?: PlayerState) {
+    const cap = Array.from(this.buildings.values()).find((x) => x.ownerId === a.id && x.type === 'city');
+    this.pushEvent({
+      kind: 'diplomacy',
+      x: cap ? cap.tx + 1 : 0,
+      y: cap ? cap.ty + 1 : 0,
+      ownerId: a.id,
+      targetId: b?.id,
+      text,
+    });
+  }
+
+  private cancelProposalsBetween(aId: string, bId: string) {
+    this.diplomacyProposals = this.diplomacyProposals.filter(
+      (p) => !((p.fromPlayerId === aId && p.toPlayerId === bId) || (p.fromPlayerId === bId && p.toPlayerId === aId)),
+    );
+  }
+
+  private handleDiplomacyCommand(player: PlayerState, msg: Extract<ClientMessage, { type: 'cmd_diplomacy' }>): string | null {
+    const other = this.players.get(msg.targetPlayerId);
+    if (!other || other.id === player.id || other.eliminated) return 'Invalid diplomacy target';
+    const atWar = player.atWarWith.includes(other.id);
+    const allied = player.allies.includes(other.id);
+
+    if (msg.action === 'war') {
+      if (atWar) return 'Already at war';
+      this.declareWar(player.id, other.id);
+      return null;
+    }
+
+    if (msg.action === 'cancel_alliance') {
+      if (!allied) return 'You are not allied';
+      player.allies = player.allies.filter((id) => id !== other.id);
+      other.allies = other.allies.filter((id) => id !== player.id);
+      this.cancelProposalsBetween(player.id, other.id);
+      this.adjustRelation(player.id, other.id, -25);
+      this.diplomacyEvent(`${player.name} cancelled the alliance with ${other.name}. Both nations are now at Peace.`, player, other);
+      return null;
+    }
+
+    if (msg.action === 'withdraw') {
+      const before = this.diplomacyProposals.length;
+      this.diplomacyProposals = this.diplomacyProposals.filter((p) => !(p.fromPlayerId === player.id && p.toPlayerId === other.id));
+      if (this.diplomacyProposals.length === before) return 'No pending offer to withdraw';
+      this.diplomacyEvent(`${player.name} withdrew a diplomatic offer to ${other.name}.`, player, other);
+      return null;
+    }
+
+    if (msg.action === 'peace') {
+      if (!atWar) return 'You are not at war';
+      const until = this.peaceOfferCooldownUntil.get(this.pairKey(player.id, other.id)) ?? 0;
+      if (this.elapsedSec < until) return `Peace cannot be offered for ${Math.ceil(until - this.elapsedSec)}s after a war declaration`;
+      return this.createProposal(player, other, 'peace');
+    }
+
+    if (msg.action === 'ally') {
+      if (allied) return 'Already allied';
+      if (atWar) return 'Offer peace before proposing an alliance';
+      return this.createProposal(player, other, 'ally');
+    }
+    return null;
+  }
+
+  private createProposal(from: PlayerState, to: PlayerState, kind: DiplomacyProposalKind): string | null {
+    // If the other side already offered the same treaty, offering it back counts as acceptance.
+    const reverse = this.diplomacyProposals.find((p) => p.fromPlayerId === to.id && p.toPlayerId === from.id && p.kind === kind);
+    if (reverse) return this.respondToProposal(from, reverse.id, true);
+    if (this.diplomacyProposals.some((p) => p.fromPlayerId === from.id && p.toPlayerId === to.id && p.kind === kind)) {
+      return 'Offer already sent';
+    }
+    // A newer offer of a different kind replaces our previous offer to the same player.
+    this.diplomacyProposals = this.diplomacyProposals.filter((p) => !(p.fromPlayerId === from.id && p.toPlayerId === to.id));
+    this.diplomacyProposals.push({
+      id: `dp_${this.nextProposalId++}`,
+      fromPlayerId: from.id,
+      toPlayerId: to.id,
+      kind,
+      createdAt: this.elapsedSec,
+      expiresAt: this.elapsedSec + GameSimulation.PROPOSAL_LIFETIME_SEC,
+    });
+    const label = kind === 'peace' ? 'Peace' : 'an Alliance';
+    this.diplomacyEvent(`${from.name} offered ${label} to ${to.name}.`, from, to);
+    return null;
+  }
+
+  private respondToProposal(responder: PlayerState, proposalId: string, accept: boolean): string | null {
+    const prop = this.diplomacyProposals.find((p) => p.id === proposalId);
+    if (!prop) return 'That offer is no longer available';
+    const isTarget = prop.toPlayerId === responder.id;
+    const isSender = prop.fromPlayerId === responder.id;
+    if (!isTarget && !isSender) return 'That offer is not addressed to you';
+    if (isSender && accept) return 'You cannot accept your own offer';
+    const from = this.players.get(prop.fromPlayerId);
+    const to = this.players.get(prop.toPlayerId);
+    this.diplomacyProposals = this.diplomacyProposals.filter((p) => p.id !== prop.id);
+    if (!from || !to || from.eliminated || to.eliminated) return 'That offer is no longer valid';
+    const label = prop.kind === 'peace' ? 'Peace' : 'Alliance';
+
+    if (!accept) {
+      if (isSender) {
+        this.diplomacyEvent(`${from.name} withdrew the ${label} offer to ${to.name}.`, from, to);
+      } else {
+        this.adjustRelation(from.id, to.id, -5);
+        this.diplomacyEvent(`${to.name} declined ${from.name}'s ${label} offer.`, to, from);
+      }
+      return null;
+    }
+
+    if (prop.kind === 'peace') {
+      from.atWarWith = from.atWarWith.filter((id) => id !== to.id);
+      to.atWarWith = to.atWarWith.filter((id) => id !== from.id);
+      this.adjustRelation(from.id, to.id, 15);
+      this.disengageBetween(from.id, to.id);
+    } else {
+      if (from.atWarWith.includes(to.id)) return 'Cannot ally while at war';
+      if (!from.allies.includes(to.id)) from.allies.push(to.id);
+      if (!to.allies.includes(from.id)) to.allies.push(from.id);
+      this.adjustRelation(from.id, to.id, 20);
+    }
+    this.cancelProposalsBetween(from.id, to.id);
+    this.diplomacyEvent(`${to.name} accepted ${from.name}'s ${label} offer. ${from.name} and ${to.name} are now ${prop.kind === 'peace' ? 'at Peace' : 'Allied'}.`, to, from);
+    return null;
+  }
+
+  /** Drop attack orders aimed at a player we are no longer at war with. */
+  private disengageBetween(aId: string, bId: string) {
+    const ownerOf = (id?: string) => (id ? this.units.get(id)?.ownerId ?? this.buildings.get(id)?.ownerId : undefined);
+    for (const u of this.units.values()) {
+      const foe = u.ownerId === aId ? bId : u.ownerId === bId ? aId : undefined;
+      if (!foe) continue;
+      const t = ownerOf(u.targetId);
+      if (t === foe) {
+        u.targetId = undefined;
+        if (u.state === 'attack') u.state = 'idle';
+        u.path = undefined;
+      }
+    }
+  }
+
+  private sendTribute(player: PlayerState, msg: Extract<ClientMessage, { type: 'cmd_send_tribute' }>): string | null {
+    const other = this.players.get(msg.targetPlayerId);
+    if (!other || other.id === player.id || other.eliminated) return 'Invalid tribute target';
+    if (!GameSimulation.TRIBUTE_RESOURCES.includes(msg.resource)) return 'Invalid tribute resource';
+    const requested = Math.floor(Number(msg.amount));
+    if (!GameSimulation.TRIBUTE_AMOUNTS.includes(requested)) return 'Tribute must be 100, 250 or 500';
+    // Tribute is a real transfer: always deducted from stock (even with DEV_FREE_CREATION) and capped to what is available.
+    const available = Math.floor(player.resources[msg.resource]);
+    const sent = Math.min(requested, available);
+    if (sent <= 0) return `Not enough ${msg.resource} to send tribute`;
+    player.resources[msg.resource] -= sent;
+    other.resources[msg.resource] += sent;
+    const boost = sent >= 500 ? 30 : sent >= 250 ? 18 : sent >= 100 ? 10 : Math.max(1, Math.round(sent / 10));
+    this.adjustRelation(player.id, other.id, boost);
+    this.diplomacyEvent(`${player.name} sent ${sent} ${msg.resource} as tribute to ${other.name}.`, player, other);
+    return null;
+  }
+
+  private updateDiplomacy() {
+    // Expire old proposals
+    const expired = this.diplomacyProposals.filter((p) => this.elapsedSec >= p.expiresAt);
+    if (expired.length > 0) {
+      this.diplomacyProposals = this.diplomacyProposals.filter((p) => this.elapsedSec < p.expiresAt);
+      for (const p of expired) {
+        const from = this.players.get(p.fromPlayerId);
+        const to = this.players.get(p.toPlayerId);
+        if (from && to) this.diplomacyEvent(`${from.name}'s ${p.kind === 'peace' ? 'Peace' : 'Alliance'} offer to ${to.name} expired.`, from, to);
+      }
+    }
+    // Drop proposals involving eliminated players
+    this.diplomacyProposals = this.diplomacyProposals.filter(
+      (p) => !this.players.get(p.fromPlayerId)?.eliminated && !this.players.get(p.toPlayerId)?.eliminated,
+    );
+
+    // Smart AI bot responses after a brief delay
+    for (const prop of [...this.diplomacyProposals]) {
+      const bot = this.players.get(prop.toPlayerId);
+      if (!bot || !bot.isBot) continue;
+      if (this.elapsedSec < prop.createdAt + GameSimulation.BOT_RESPONSE_DELAY_SEC) continue;
+      const from = this.players.get(prop.fromPlayerId);
+      if (!from) continue;
+      this.respondToProposal(bot, prop.id, this.evaluateBotProposal(bot, from, prop.kind));
+    }
+  }
+
+  private militaryStrength(p: PlayerState): number {
+    let s = 0;
+    for (const u of this.units.values()) {
+      if (u.ownerId !== p.id) continue;
+      const def = UNITS[u.type];
+      if (def.isCombat) s += (def.cost ? Object.values(def.cost).reduce((a, b) => a + (b ?? 0), 0) : 50) * (u.hp / Math.max(1, u.maxHp));
+    }
+    return s;
+  }
+
+  evaluateBotProposal(bot: PlayerState, from: PlayerState, kind: DiplomacyProposalKind): boolean {
+    const rel = this.getRelation(bot.id, from.id);
+    const botPower = this.militaryStrength(bot) + bot.score * 0.5;
+    const theirPower = this.militaryStrength(from) + from.score * 0.5;
+    const losing = botPower < theirPower * 0.75 || bot.cityCount < from.cityCount;
+    if (kind === 'peace') {
+      // Accept when relations are neutral/positive, or when losing the war.
+      return rel >= -10 || losing;
+    }
+    // Alliance: needs warm relations (tribute / peace history), unless the bot is badly outmatched and not hostile.
+    return rel >= 25 || (losing && rel >= 0);
+  }
+
   constructor(roomCode: string, settings: LobbySettings, initPlayers: SimInitPlayer[]) {
     this.roomCode = roomCode;
     this.mapData = generateMap(settings.mapId);
+    this.rareResources = getRareResourceSites(this.mapData);
     this.pacing = settings.pacing;
-    this.pacingMult = settings.pacing === 'blitz' ? 1.5 : 0.72;
+    this.pacingMult = settings.pacing === 'blitz' ? 1.5 : 0.75;
     this.wonderVictory = settings.wonderVictory;
 
     for (const t of this.mapData.tiles) {
@@ -206,13 +481,14 @@ export class GameSimulation {
           citizen.gatherResource = 'timber';
           citizen.targetPos = { x: ft.x + 0.5, y: ft.y + 0.5 };
           citizen.path = this.findPath(citizen.x, citizen.y, ft.x + 0.5, ft.y + 0.5, false);
-        } else {
-          const fx = clamp(spawn.x - 1, 1, MAP_WIDTH - 2);
-          const fy = clamp(spawn.y + 1, 1, MAP_HEIGHT - 2);
+        } else if (nearestForests.length > 0) {
+          const ft = nearestForests[0];
           citizen.state = 'gather';
-          citizen.gatherResource = 'food';
-          citizen.targetPos = { x: fx + 0.5, y: fy + 0.5 };
-          citizen.path = this.findPath(citizen.x, citizen.y, fx + 0.5, fy + 0.5, false);
+          citizen.gatherResource = 'timber';
+          citizen.targetPos = { x: ft.x + 0.5, y: ft.y + 0.5 };
+          citizen.path = this.findPath(citizen.x, citizen.y, ft.x + 0.5, ft.y + 0.5, false);
+        } else {
+          citizen.state = 'idle';
         }
       }
       this.spawnUnit(player.id, 'scout', spawn.x + 3.2, spawn.y + 1.0);
@@ -224,8 +500,14 @@ export class GameSimulation {
       }
     }
 
+    this.waterResources = getWaterResourceNodes(this.mapData);
+    this.ancientRuins = getAncientRuins(this.mapData);
+    for (const p of this.players.values()) {
+      this.exploredMaps.set(p.id, new Uint8Array(MAP_WIDTH * MAP_HEIGHT));
+    }
     this.recomputeTerritory();
     this.recomputeDerivedStats();
+    this.updateExploredMaps();
   }
 
   private genId(prefix: string): string {
@@ -473,7 +755,7 @@ export class GameSimulation {
     const def = UNITS[type];
     const nation = NATIONS[player.nation];
     let mult = type === 'citizen' || type === 'caravan' || type === 'scholar' ? 1.0 : AGES[player.age].unitScale;
-    if (type === 'caravan') mult *= nation.caravanHpMult;
+    if (type === 'caravan') mult *= nation.caravanHpMult * getMarketCaravanHpMult(player.techs);
     if (type === 'heavy_infantry') mult *= nation.heavyInfantryHpMult;
     if (def.isCombat) {
       if (player.techs.military >= 3) mult *= 1.1;
@@ -481,10 +763,22 @@ export class GameSimulation {
       if (player.techs.military >= 7) mult *= 1.15;
       mult *= 1 + player.techs.futureTech * 0.08;
     }
+    if (type === 'light_infantry' || type === 'heavy_infantry' || type === 'ranged') {
+      if (player.techs.special['barracks_drill_1']) mult *= 1.15;
+      if (player.techs.special['barracks_armor_3']) mult *= 1.25;
+    }
+    if (type === 'cavalry' || type === 'light_cavalry') {
+      if (player.techs.special['stable_stirrups_1']) mult *= 1.15;
+      if (player.techs.special['stable_mech_2']) mult *= 1.2;
+      if (player.techs.special['stable_reactive_3']) mult *= 1.25;
+    }
     if (def.isNaval) {
       if (player.techs.special['navigation_1']) mult *= 1.2;
       if (player.techs.special['shipwright_2']) mult *= 1.3;
       if (player.techs.special['armada_3']) mult *= 1.35;
+    }
+    if (def.isFlying && player.techs.special['air_composite_4']) {
+      mult *= 1.25;
     }
     return Math.round(def.maxHp * mult);
   }
@@ -501,25 +795,186 @@ export class GameSimulation {
       if (player.techs.military >= 7) mult *= 1.15;
       mult *= 1 + player.techs.futureTech * 0.08;
     }
+    if (type === 'light_infantry' || type === 'heavy_infantry' || type === 'ranged') {
+      if (player.techs.special['barracks_drill_1']) mult *= 1.15;
+      if (player.techs.special['barracks_rifling_2']) mult *= 1.2;
+    }
+    if (type === 'cavalry' || type === 'light_cavalry') {
+      if (player.techs.special['stable_mech_2']) mult *= 1.2;
+      if (player.techs.special['stable_reactive_3']) mult *= 1.15;
+    }
+    if (type === 'siege' || type === 'anti_air') {
+      if (player.techs.special['siege_barrels_1']) mult *= 1.2;
+      if (player.techs.special['siege_ballistics_2']) mult *= 1.25;
+    }
     if (def.isNaval) {
       if (player.techs.special['shipwright_2']) mult *= 1.3;
       if (player.techs.special['armada_3']) mult *= 1.35;
     }
+    if (def.isFlying && player.techs.special['air_composite_4']) {
+      mult *= 1.15;
+    }
     return def.attack * mult;
+  }
+
+  getUnitRange(player: PlayerState, type: UnitType): number {
+    let range = UNITS[type].range;
+    if (type === 'siege' || type === 'anti_air') {
+      if (player.techs.special['siege_barrels_1']) range += 0.8;
+      if (player.techs.special['siege_ballistics_2']) range += 1.0;
+    }
+    return range;
+  }
+
+  hasFriendlyGeneralAura(u: UnitState, owner: PlayerState): boolean {
+    if (!UNITS[u.type].isCombat) return false;
+    for (const o of this.units.values()) {
+      if (o.type === 'general' && !o.garrisonedIn && (o.ownerId === owner.id || owner.allies.includes(o.ownerId))) {
+        if (dist(u.x, u.y, o.x, o.y) <= 5.0) return true;
+      }
+    }
+    return false;
+  }
+
+  getUnitSpeed(player: PlayerState, u: UnitState): number {
+    const def = UNITS[u.type];
+    let speed = def.speed;
+    if (u.type === 'scout') {
+      speed *= 1 + player.age * 0.05;
+    }
+    if (u.type === 'cavalry' || u.type === 'light_cavalry') {
+      if (player.techs.special['stable_stirrups_1']) speed *= 1.12;
+      if (player.techs.special['stable_mech_2']) speed *= 1.1;
+    }
+    if (def.isNaval) {
+      if (player.techs.special['navigation_1']) speed *= 1.2;
+      if (player.techs.special['armada_3']) speed *= 1.35;
+    }
+    if (def.isFlying && player.techs.special['air_fuel_2']) {
+      speed *= 1.15;
+    }
+    if (this.hasFriendlyGeneralAura(u, player)) {
+      speed *= 1.15;
+    }
+    if (u.forcedMarchUntil && this.elapsedSec < u.forcedMarchUntil) {
+      speed *= 1.35;
+    }
+    return speed;
+  }
+
+  getAircraftMaxFuel(player: PlayerState): number {
+    return player.techs.special['air_fuel_2'] ? 63 : 45;
+  }
+
+  getAirRearmTime(player: PlayerState, type: UnitType): number {
+    const base = type === 'bomber' ? 3.5 : 2.0;
+    return player.techs.special['air_logistics_1'] ? +(base * 0.7).toFixed(2) : base;
+  }
+
+  getAirHangarCapacity(playerId: string): { used: number; cap: number } {
+    const p = this.players.get(playerId);
+    const slotsPerBase = p?.techs.special['air_logistics_1'] ? 5 : 4;
+    let builtAirbases = 0;
+    let queuedAir = 0;
+    for (const b of this.buildings.values()) {
+      if (b.ownerId !== playerId) continue;
+      if (b.type === 'airbase' && b.built) builtAirbases++;
+      for (const item of b.queue) {
+        if (item.kind === 'unit' && UNITS[item.targetId as UnitType]?.isFlying) queuedAir++;
+      }
+    }
+    let carriers = 0;
+    let existingAir = 0;
+    for (const u of this.units.values()) {
+      if (u.ownerId !== playerId) continue;
+      if (u.type === 'aircraft_carrier') carriers++;
+      if (UNITS[u.type]?.isFlying && !u.isDecoy) existingAir++;
+    }
+    return { used: existingAir + queuedAir, cap: builtAirbases * slotsPerBase + carriers * 3 };
+  }
+
+  private findNearestFriendlyAirHome(ownerId: string, x: number, y: number): { id: string; x: number; y: number; kind: 'airbase' | 'aircraft_carrier' } | null {
+    let best: { id: string; x: number; y: number; kind: 'airbase' | 'aircraft_carrier' } | null = null;
+    let bestD = Infinity;
+    for (const b of this.buildings.values()) {
+      if (b.ownerId === ownerId && b.type === 'airbase' && b.built) {
+        const bc = buildingCenter(b);
+        const d = dist(x, y, bc.x, bc.y);
+        if (d < bestD) { bestD = d; best = { id: b.id, x: bc.x, y: bc.y, kind: 'airbase' }; }
+      }
+    }
+    for (const u of this.units.values()) {
+      if (u.ownerId === ownerId && u.type === 'aircraft_carrier') {
+        const d = dist(x, y, u.x, u.y);
+        if (d < bestD) { bestD = d; best = { id: u.id, x: u.x, y: u.y, kind: 'aircraft_carrier' }; }
+      }
+    }
+    return best;
+  }
+
+  private isSubmarineRevealed(sub: UnitState, owner: PlayerState): boolean {
+    if (sub.revealUntil && this.elapsedSec < sub.revealUntil) return true;
+    for (const o of this.units.values()) {
+      if (o.garrisonedIn || o.ownerId === owner.id || owner.allies.includes(o.ownerId)) continue;
+      const oOwner = this.players.get(o.ownerId);
+      const isDetector =
+        o.type === 'light_ship' ||
+        o.type === 'aircraft_carrier' ||
+        o.type === 'recon_plane' ||
+        Boolean(UNITS[o.type]?.isFlying);
+      if (!isDetector) continue;
+      let detectR = o.type === 'recon_plane' ? 9.5 : 7.0;
+      if (UNITS[o.type]?.isFlying && oOwner?.techs.special['air_radar_3']) detectR += 3.0;
+      if (dist(sub.x, sub.y, o.x, o.y) <= detectR) return true;
+    }
+    for (const b of this.buildings.values()) {
+      if (!b.built || b.ownerId === owner.id || owner.allies.includes(b.ownerId)) continue;
+      if (b.type === 'tower') {
+        const bc = buildingCenter(b);
+        if (dist(sub.x, sub.y, bc.x, bc.y) <= 7.0) return true;
+      }
+    }
+    return false;
+  }
+
+  private isSpyRevealed(spy: UnitState, owner: PlayerState): boolean {
+    if (spy.attackCooldown > 0) return true;
+    for (const o of this.units.values()) {
+      if (o.garrisonedIn || o.ownerId === owner.id || owner.allies.includes(o.ownerId)) continue;
+      const oOwner = this.players.get(o.ownerId);
+      let revealR = o.type === 'recon_plane' ? 9.0 : o.type === 'scout' || o.type === 'spy' ? 4.5 : 2.2;
+      if (UNITS[o.type]?.isFlying && oOwner?.techs.special['air_radar_3']) revealR = Math.max(revealR, 7.5);
+      if (dist(spy.x, spy.y, o.x, o.y) <= revealR) return true;
+    }
+    for (const b of this.buildings.values()) {
+      if (!b.built || b.ownerId === owner.id || owner.allies.includes(b.ownerId)) continue;
+      if (b.type === 'tower' || b.type === 'fort') {
+        const bc = buildingCenter(b);
+        if (dist(spy.x, spy.y, bc.x, bc.y) <= 4.5) return true;
+      }
+    }
+    return false;
   }
 
   private refreshCombatUnitStats(player: PlayerState) {
     for (const unit of this.units.values()) {
-      if (unit.ownerId !== player.id || !UNITS[unit.type].isCombat) continue;
+      if (unit.ownerId !== player.id || unit.isDecoy) continue;
       const oldMax = unit.maxHp;
       unit.maxHp = this.getUnitMaxHp(player, unit.type);
-      unit.hp = Math.min(unit.maxHp, unit.hp + (unit.maxHp - oldMax));
+      unit.hp = Math.min(unit.maxHp, Math.max(1, unit.hp + (unit.maxHp - oldMax)));
     }
   }
 
   getBuildingCost(player: PlayerState, type: BuildingType): PartialResourceBag {
     const base = { ...BUILDINGS[type].cost };
     const nation = NATIONS[player.nation];
+    if (type === 'city') {
+      const ownedCities = Array.from(this.buildings.values()).filter((b) => b.ownerId === player.id && b.type === 'city').length;
+      const scale = 1 + ownedCities * 0.5;
+      for (const k of RESOURCE_IDS) {
+        if (base[k]) base[k] = Math.round(base[k]! * scale);
+      }
+    }
     if ((type === 'library' || type === 'university') && base.timber) {
       base.timber = Math.round(base.timber * nation.libUniTimberMult);
     }
@@ -533,8 +988,13 @@ export class GameSimulation {
     return DEV_FREE_FAST_UPGRADES && !player.isBot;
   }
 
-  private spend(player: PlayerState, cost: PartialResourceBag): boolean {
-    if (this.isDevFast(player)) return true;
+  /** Single dev-mode check: free creation waives resource checks and deductions on every production path. */
+  private isFreeCreation(): boolean {
+    return DEV_FREE_CREATION;
+  }
+
+  private spend(player: PlayerState, cost: PartialResourceBag, devFastApplies = true): boolean {
+    if (this.isFreeCreation() || (devFastApplies && this.isDevFast(player))) return true;
     if (!canAfford(player.resources, cost)) return false;
     for (const k of RESOURCE_IDS) {
       const v = cost[k] ?? 0;
@@ -607,6 +1067,14 @@ export class GameSimulation {
       supplied: true,
       recoil: 0,
     };
+    if (type === 'fighter' || type === 'bomber' || type === 'recon_plane') {
+      const mf = this.getAircraftMaxFuel(player);
+      u.maxFuel = mf;
+      u.fuel = mf;
+    }
+    if (type === 'submarine') {
+      u.stealthed = true;
+    }
     this.units.set(id, u);
     return u;
   }
@@ -717,7 +1185,9 @@ export class GameSimulation {
         const nk = key(nx, ny);
         if (closed[nk]) continue;
         const isGoal = nx === gx && ny === gy;
-        if (!canStep(nx, ny) && !(isGoal && !isNaval)) continue;
+        const goalIsWater = isGoal && this.mapData.tiles[nk] === 'water';
+        const allowBlockedGoal = isGoal && !isNaval && !(goalIsWater && !canEmbark);
+        if (!canStep(nx, ny) && !allowBlockedGoal) continue;
         // Avoid cutting diagonally across impassable corners
         if (dx !== 0 && dy !== 0) {
           if (!canStep(cur.x + dx, cur.y) || !canStep(cur.x, cur.y + dy)) {
@@ -786,8 +1256,14 @@ export class GameSimulation {
 
   private findNavalFiringRoute(unit: UnitState, target: Vec2, extraRange = 0): { path: Vec2[]; target: Vec2 } | null {
     const route = this.findNavalRoute(unit.x, unit.y, target.x, target.y);
-    if (!route || dist(route.target.x, route.target.y, target.x, target.y) > UNITS[unit.type].range + extraRange) return null;
-    return route;
+    if (!route) return null;
+    const curDist = dist(unit.x, unit.y, target.x, target.y);
+    const endDist = dist(route.target.x, route.target.y, target.x, target.y);
+    // Allow multi-leg sea voyages when A* hits its expansion cap as long as we make real progress toward target.
+    if (endDist <= UNITS[unit.type].range + extraRange + 0.65 || endDist < curDist - 0.5) {
+      return route;
+    }
+    return null;
   }
 
   // ===== Command Handling (Authoritative Validation) =====
@@ -804,9 +1280,29 @@ export class GameSimulation {
           const u = this.units.get(uid);
           if (!u || u.ownerId !== playerId || u.garrisonedIn) continue;
           if (u.type === 'caravan') continue; // caravans stay on routes
+          if (u.type === 'merchant') {
+            const nearRare = this.rareResources.find((s) => dist(s.x + 0.5, s.y + 0.5, clamp(msg.x, 0.5, MAP_WIDTH - 0.5), clamp(msg.y, 0.5, MAP_HEIGHT - 0.5)) <= 2.5);
+            u.merchantSite = nearRare ? { x: nearRare.x, y: nearRare.y } : undefined;
+          }
+          u.patrolCenter = undefined;
           const def = UNITS[u.type];
           const tx = clamp(msg.x, 0.5, MAP_WIDTH - 0.5);
           const ty = clamp(msg.y, 0.5, MAP_HEIGHT - 0.5);
+          if (u.type === 'fishing_boat') {
+            const nearNode = this.waterResources.find((wn) => dist(wn.x + 0.5, wn.y + 0.5, tx, ty) <= 2.2);
+            if (nearNode) {
+              u.state = 'gather';
+              u.waterNodeId = nearNode.id;
+              u.gatherResource = 'food';
+              u.gatherTimer = 0;
+              const route = this.findNavalRoute(u.x, u.y, nearNode.x + 0.5, nearNode.y + 0.5);
+              u.targetPos = route ? route.target : { x: nearNode.x + 0.5, y: nearNode.y + 0.5 };
+              u.path = route?.path ?? [{ x: nearNode.x + 0.5, y: nearNode.y + 0.5 }];
+              movedCount++;
+              continue;
+            }
+            u.waterNodeId = undefined;
+          }
           if (def.isNaval) {
             if (!this.isWalkable(Math.floor(u.x), Math.floor(u.y), false, true)) {
               const water = this.findNearestWaterTile(u.x, u.y, 8);
@@ -835,8 +1331,11 @@ export class GameSimulation {
             u.attackMoveTarget = undefined;
             u.gatherResource = undefined;
             u.gatherTimer = 0;
+            u.autoExplore = false;
+            u.escortTargetId = undefined;
+            u.airStrike = undefined;
             u.targetPos = { x: tx, y: ty };
-            u.path = this.findPath(u.x, u.y, tx, ty, Boolean(def.isFlying), false, this.hasBuiltDock(playerId));
+            u.path = def.isFlying ? [{ x: tx, y: ty }] : this.findPath(u.x, u.y, tx, ty, false, false, this.hasBuiltDock(playerId));
           }
           movedCount++;
         }
@@ -848,6 +1347,7 @@ export class GameSimulation {
         for (const uid of msg.unitIds) {
           const u = this.units.get(uid);
           if (!u || u.ownerId !== playerId || u.garrisonedIn || u.type === 'caravan') continue;
+          if (u.type === 'merchant') u.merchantSite = undefined;
           u.state = 'idle';
           u.vx = 0;
           u.vy = 0;
@@ -859,6 +1359,8 @@ export class GameSimulation {
           u.gatherTimer = undefined;
           u.path = undefined;
           u.airStrike = undefined;
+          u.autoExplore = false;
+          u.escortTargetId = undefined;
         }
         return null;
       }
@@ -897,8 +1399,10 @@ export class GameSimulation {
             u.targetId = undefined;
             u.attackMove = true;
             u.attackMoveTarget = { x: tx, y: ty };
+            u.escortTargetId = undefined;
+            u.airStrike = undefined;
             u.targetPos = { x: tx, y: ty };
-            u.path = this.findPath(u.x, u.y, tx, ty, Boolean(def.isFlying), false, this.hasBuiltDock(playerId));
+            u.path = def.isFlying ? [{ x: tx, y: ty }] : this.findPath(u.x, u.y, tx, ty, false, false, this.hasBuiltDock(playerId));
           }
           movedCount++;
         }
@@ -912,6 +1416,7 @@ export class GameSimulation {
         if (!targetUnit && !targetBldg) return 'Target not found';
         const targetOwner = targetUnit?.ownerId ?? targetBldg?.ownerId;
         if (!targetOwner || targetOwner === playerId) return 'Cannot attack own units';
+        if (player.allies.includes(targetOwner)) return 'Cannot attack an ally';
         const hasCombatUnit = msg.unitIds.some((unitId) => {
           const unit = this.units.get(unitId);
           return Boolean(unit && unit.ownerId === playerId && !unit.garrisonedIn && UNITS[unit.type].isCombat);
@@ -924,6 +1429,7 @@ export class GameSimulation {
 
         let orderedCount = 0;
         let rejectedNavalCount = 0;
+        let rearmingCount = 0;
         for (const uid of msg.unitIds) {
           const u = this.units.get(uid);
           if (!u || u.ownerId !== playerId || u.garrisonedIn) continue;
@@ -933,6 +1439,15 @@ export class GameSimulation {
           if (!def.isCombat) continue;
           if (targetUnit && UNITS[targetUnit.type].isNaval && !canAttackNaval) continue;
           if (targetUnit && UNITS[targetUnit.type].isFlying && !canAttackAir) continue;
+          if (u.type === 'bomber') {
+            if (u.rearmTimer && u.rearmTimer > 0) {
+              rearmingCount++;
+              continue;
+            }
+            this.launchAirStrike(u, player, goal.x, goal.y);
+            orderedCount++;
+            continue;
+          }
           let route: { path: Vec2[]; target: Vec2 } | undefined;
           if (def.isNaval && dist(u.x, u.y, goal.x, goal.y) > def.range + (targetBldg ? targetBldg.size * 0.5 : 0.25)) {
             const firingRoute = this.findNavalFiringRoute(u, goal, targetBldg ? targetBldg.size * 0.5 : 0.25);
@@ -946,14 +1461,17 @@ export class GameSimulation {
           u.targetId = msg.targetId;
           u.attackMove = false;
           u.attackMoveTarget = undefined;
+          u.escortTargetId = undefined;
+          u.airStrike = undefined;
           u.targetPos = route?.target ?? goal;
-          u.path = route?.path ?? (def.isNaval ? undefined : this.findPath(u.x, u.y, goal.x, goal.y, Boolean(def.isFlying), false, this.hasBuiltDock(playerId)));
+          u.path = route?.path ?? (def.isNaval ? undefined : def.isFlying ? [goal] : this.findPath(u.x, u.y, goal.x, goal.y, false, false, this.hasBuiltDock(playerId)));
           orderedCount++;
         }
+        if (orderedCount === 0 && rearmingCount > 0) return 'Aircraft rearming at Airbase';
         if (orderedCount === 0 && rejectedNavalCount > 0) return 'No navigable firing position for selected ships';
         if (orderedCount === 0) return 'Selected units cannot reach that target';
         // Auto-declare war only after at least one valid combat order was accepted.
-        if (!player.atWarWith.includes(targetOwner)) this.setWar(playerId, targetOwner);
+        if (!player.atWarWith.includes(targetOwner)) this.declareWar(playerId, targetOwner);
         return null;
       }
 
@@ -961,6 +1479,23 @@ export class GameSimulation {
         const tx = Math.floor(msg.tx);
         const ty = Math.floor(msg.ty);
         if (tx < 0 || tx >= MAP_WIDTH || ty < 0 || ty >= MAP_HEIGHT) return 'Choose a resource on the map';
+        const nearWaterNode = this.waterResources.find((wn) => dist(wn.x + 0.5, wn.y + 0.5, tx + 0.5, ty + 0.5) <= 2.5);
+        if (nearWaterNode) {
+          let assignedBoat = false;
+          for (const uid of msg.unitIds) {
+            const u = this.units.get(uid);
+            if (!u || u.ownerId !== playerId || u.type !== 'fishing_boat' || u.garrisonedIn) continue;
+            u.state = 'gather';
+            u.waterNodeId = nearWaterNode.id;
+            u.gatherResource = 'food';
+            u.gatherTimer = 0;
+            const route = this.findNavalRoute(u.x, u.y, nearWaterNode.x + 0.5, nearWaterNode.y + 0.5);
+            u.targetPos = route ? route.target : { x: nearWaterNode.x + 0.5, y: nearWaterNode.y + 0.5 };
+            u.path = route?.path ?? [{ x: nearWaterNode.x + 0.5, y: nearWaterNode.y + 0.5 }];
+            assignedBoat = true;
+          }
+          if (assignedBoat) return null;
+        }
         const terrain = this.mapData.tiles[ty * MAP_WIDTH + tx];
         const validResourceTile = (msg.resource === 'timber' && terrain === 'forest') ||
           (msg.resource === 'metal' && terrain === 'mountain') ||
@@ -1016,6 +1551,13 @@ export class GameSimulation {
           return null;
         }
 
+        if (msg.buildingType === 'city') {
+          const ownedCities = Array.from(this.buildings.values()).filter((b) => b.ownerId === playerId && b.type === 'city').length;
+          const cap = getMaxCitiesForPlayer(player.techs.civic);
+          if (ownedCities >= cap) {
+            return 'City cap reached — research Civic tech at Library';
+          }
+        }
         if (!this.canPlaceBuilding(msg.tx, msg.ty, def.size, msg.buildingType, playerId)) {
           return 'Invalid building placement';
         }
@@ -1043,7 +1585,7 @@ export class GameSimulation {
         for (const uid of msg.unitIds) {
           if (b.garrisonIds.length >= maxG) break;
           const u = this.units.get(uid);
-          if (!u || u.ownerId !== playerId || u.garrisonedIn || u.type === 'caravan' || UNITS[u.type].isFlying) continue;
+          if (!u || u.ownerId !== playerId || u.garrisonedIn || u.type === 'caravan' || UNITS[u.type].isFlying || UNITS[u.type].isNaval) continue;
           const bc = buildingCenter(b);
           if (dist(u.x, u.y, bc.x, bc.y) <= b.size + 3.5) {
             u.garrisonedIn = b.id;
@@ -1087,7 +1629,17 @@ export class GameSimulation {
             u.garrisonedIn = ship.id;
             u.state = 'idle';
             u.path = undefined;
+            u.embarkShipId = undefined;
             ship.passengerIds.push(u.id);
+          } else {
+            u.embarkShipId = ship.id;
+            u.state = 'move';
+            u.targetId = undefined;
+            u.attackMove = false;
+            u.gatherResource = undefined;
+            const shore = this.findNearestLandTile(ship.x, ship.y, 6) ?? { x: u.x, y: u.y };
+            u.targetPos = { x: shore.x, y: shore.y };
+            u.path = this.findPath(u.x, u.y, shore.x, shore.y, false, false, this.hasBuiltDock(playerId));
           }
         }
         return null;
@@ -1115,6 +1667,9 @@ export class GameSimulation {
       case 'cmd_train': {
         const b = this.buildings.get(msg.buildingId);
         if (!b || b.ownerId !== playerId || !b.built) return 'Building not ready';
+        if (b.type === 'city' && b.assimilationTimer && b.assimilationTimer > 0) {
+          return 'City is assimilating — cannot train yet';
+        }
         const bDef = BUILDINGS[b.type];
         if (!bDef.trains.includes(msg.unitType)) return 'Cannot train that unit here';
         const uDef = UNITS[msg.unitType];
@@ -1137,6 +1692,13 @@ export class GameSimulation {
         if (msg.unitType === 'scholar') {
           if (b.scholarsAssigned + b.queue.length >= MAX_SCHOLARS_PER_UNIVERSITY) {
             return `Max ${MAX_SCHOLARS_PER_UNIVERSITY} Scholars per University`;
+          }
+        }
+
+        if (uDef.isFlying) {
+          const hangar = this.getAirHangarCapacity(playerId);
+          if (hangar.used >= hangar.cap) {
+            return `Air hangar full (${hangar.used}/${hangar.cap}) — build an Airbase or Aircraft Carrier`;
           }
         }
 
@@ -1224,22 +1786,25 @@ export class GameSimulation {
         const amount = clamp(Math.round(msg.amount), 25, 500);
         const factor = amount / 100;
         const r = msg.resource as TradeResourceId;
+        // Market research (Coinage / Globalization) tightens this player's buy/sell spread.
+        const eff = getPlayerMarketPrices(this.market, player.techs);
+        const impactMult = player.techs.special['market_banking_3'] ? 0.65 : 1;
         if (msg.action === 'buy') {
-          const costW = Math.round(this.market.buyPrice[r] * factor);
+          const costW = Math.round(eff.buyPrice[r] * factor);
           if (player.resources.wealth < costW) return 'Not enough Wealth';
           player.resources.wealth -= costW;
           player.resources[r] += amount;
           // Push market prices up
-          this.market.buyPrice[r] = Math.min(340, Math.round(this.market.buyPrice[r] + 8 * factor));
-          this.market.sellPrice[r] = Math.min(Math.round(this.market.buyPrice[r] * 0.72), Math.round(this.market.sellPrice[r] + 5 * factor));
+          this.market.buyPrice[r] = Math.min(340, Math.round(this.market.buyPrice[r] + 8 * factor * impactMult));
+          this.market.sellPrice[r] = Math.min(Math.round(this.market.buyPrice[r] * 0.72), Math.round(this.market.sellPrice[r] + 5 * factor * impactMult));
         } else {
           if (player.resources[r] < amount) return `Not enough ${r}`;
-          const gainW = Math.round(this.market.sellPrice[r] * factor);
+          const gainW = Math.round(eff.sellPrice[r] * factor);
           player.resources[r] -= amount;
           player.resources.wealth += gainW;
           // Push market prices down
-          this.market.sellPrice[r] = Math.max(25, Math.round(this.market.sellPrice[r] - 7 * factor));
-          this.market.buyPrice[r] = Math.max(Math.round(this.market.sellPrice[r] * 1.25), Math.round(this.market.buyPrice[r] - 6 * factor));
+          this.market.sellPrice[r] = Math.max(25, Math.round(this.market.sellPrice[r] - 7 * factor * impactMult));
+          this.market.buyPrice[r] = Math.max(Math.round(this.market.sellPrice[r] * 1.25), Math.round(this.market.buyPrice[r] - 6 * factor * impactMult));
         }
         return null;
       }
@@ -1250,7 +1815,10 @@ export class GameSimulation {
           return 'Invalid Missile Silo';
         }
         const cost = msg.kind === 'nuke' ? NUKE_MISSILE_COST : CRUISE_MISSILE_COST;
-        if (!this.spend(player, cost)) return 'Insufficient resources for missile';
+        // Missile launches go through the same spend() helper, so DEV_FREE_CREATION waives their cost too.
+        // Market trades (cmd_market) intentionally keep normal prices.
+        // devFastApplies=false keeps the old rule that DEV_FREE_FAST_UPGRADES alone does not make missiles free.
+        if (!this.spend(player, cost, false)) return 'Not enough resources for missile';
         const sc = buildingCenter(silo);
         const tx = clamp(msg.x, 0.5, MAP_WIDTH - 0.5);
         const ty = clamp(msg.y, 0.5, MAP_HEIGHT - 0.5);
@@ -1275,24 +1843,74 @@ export class GameSimulation {
       case 'cmd_air_strike': {
         const tx = clamp(msg.x, 0.5, MAP_WIDTH - 0.5);
         const ty = clamp(msg.y, 0.5, MAP_HEIGHT - 0.5);
+        let launched = 0;
+        let rearmingCount = 0;
         for (const uid of msg.unitIds) {
           const u = this.units.get(uid);
           if (!u || u.ownerId !== playerId || !UNITS[u.type].isFlying) continue;
-          const airbase = Array.from(this.buildings.values()).find((b) => b.ownerId === playerId && b.type === 'airbase' && b.built);
-          const originId = airbase?.id ?? '';
-          u.state = 'strike';
-          u.airStrike = {
-            targetX: tx,
-            targetY: ty,
-            originBuildingId: originId,
-            returning: false,
-            hasDropped: false,
-            passesLeft: u.type === 'bomber' ? 3 : 1,
-            orbitAngle: 0,
-            dropCooldown: 0,
-          };
+          if (u.rearmTimer && u.rearmTimer > 0) {
+            rearmingCount++;
+            continue;
+          }
+          this.launchAirStrike(u, player, tx, ty);
+          launched++;
+        }
+        if (launched === 0 && rearmingCount > 0) return 'Aircraft rearming at Airbase';
+        return null;
+      }
+
+      case 'cmd_patrol': {
+        const tx = clamp(msg.x, 1, MAP_WIDTH - 1);
+        const ty = clamp(msg.y, 1, MAP_HEIGHT - 1);
+        for (const uid of msg.unitIds) {
+          const u = this.units.get(uid);
+          if (!u || u.ownerId !== playerId) continue;
+          if (u.type !== 'fighter' && u.type !== 'recon_plane') continue;
+          u.patrolCenter = { x: tx, y: ty };
+          u.patrolAngle = 0;
+          u.airStrike = undefined;
+          u.targetId = undefined;
+          u.escortTargetId = undefined;
+          u.state = 'move';
           u.targetPos = { x: tx, y: ty };
           u.path = [{ x: tx, y: ty }];
+        }
+        return null;
+      }
+
+      case 'cmd_unit_ability': {
+        return this.handleUnitAbility(player, msg);
+      }
+
+      case 'cmd_escort': {
+        const targetBomber = this.units.get(msg.targetId);
+        if (!targetBomber || targetBomber.type !== 'bomber') return 'Escort target must be a friendly Bomber';
+        if (targetBomber.ownerId !== playerId && !player.allies.includes(targetBomber.ownerId)) return 'Cannot escort enemy aircraft';
+        for (const uid of msg.unitIds) {
+          const u = this.units.get(uid);
+          if (!u || u.ownerId !== playerId || u.type !== 'fighter') continue;
+          u.escortTargetId = targetBomber.id;
+          u.airStrike = undefined;
+          u.state = 'idle';
+          u.targetId = undefined;
+          u.targetPos = undefined;
+        }
+        return null;
+      }
+
+      case 'cmd_auto_explore': {
+        for (const uid of msg.unitIds) {
+          const u = this.units.get(uid);
+          if (!u || u.ownerId !== playerId || u.type !== 'scout' || u.garrisonedIn) continue;
+          const nextVal = msg.enabled !== undefined ? msg.enabled : !u.autoExplore;
+          u.autoExplore = nextVal;
+          if (nextVal && u.state === 'idle') {
+            this.assignScoutExploreTarget(u, player);
+          } else if (!nextVal && u.state === 'move' && !u.attackMove) {
+            u.state = 'idle';
+            u.targetPos = undefined;
+            u.path = undefined;
+          }
         }
         return null;
       }
@@ -1311,22 +1929,14 @@ export class GameSimulation {
         return null;
       }
 
-      case 'cmd_diplomacy': {
-        const other = this.players.get(msg.targetPlayerId);
-        if (!other || other.id === playerId || other.eliminated) return null;
-        if (msg.action === 'war') {
-          this.setWar(playerId, other.id);
-        } else if (msg.action === 'peace') {
-          player.atWarWith = player.atWarWith.filter((id) => id !== other.id);
-          other.atWarWith = other.atWarWith.filter((id) => id !== playerId);
-        } else if (msg.action === 'ally') {
-          player.atWarWith = player.atWarWith.filter((id) => id !== other.id);
-          other.atWarWith = other.atWarWith.filter((id) => id !== playerId);
-          if (!player.allies.includes(other.id)) player.allies.push(other.id);
-          if (!other.allies.includes(playerId)) other.allies.push(playerId);
-        }
-        return null;
-      }
+      case 'cmd_diplomacy':
+        return this.handleDiplomacyCommand(player, msg);
+
+      case 'cmd_diplomacy_respond':
+        return this.respondToProposal(player, msg.proposalId, Boolean(msg.accept));
+
+      case 'cmd_send_tribute':
+        return this.sendTribute(player, msg);
 
       case 'cmd_delete': {
         for (const eid of msg.entityIds) {
@@ -1345,6 +1955,40 @@ export class GameSimulation {
         return null;
       }
 
+      case 'cmd_cancel_queue': {
+        const b = this.buildings.get(msg.buildingId);
+        if (!b || b.ownerId !== playerId) return 'Invalid building';
+        if (!Number.isInteger(msg.index) || msg.index < 0 || msg.index >= b.queue.length) return 'Invalid queue index';
+        const [item] = b.queue.splice(msg.index, 1);
+        if (!DEV_FREE_CREATION && !this.isDevFast(player)) {
+          let refund: Partial<Record<ResourceId, number>> | undefined;
+          if (item.kind === 'unit') {
+            if (item.targetId === 'caravan') {
+              refund = getCaravanCost(player.caravansBuilt + this.countQueuedUnits(playerId, 'caravan'));
+            } else {
+              refund = UNITS[item.targetId as UnitType]?.cost;
+            }
+          } else if (item.kind === 'tech') {
+            if (item.targetId === 'future_tech') {
+              refund = FUTURE_TECH_COST;
+            } else if (item.targetId.includes(':')) {
+              const [track, lvlStr] = item.targetId.split(':');
+              const trackDef = LIBRARY_TRACKS[track as keyof typeof LIBRARY_TRACKS];
+              const lvlIdx = Number(lvlStr) - 1;
+              refund = trackDef?.levels[lvlIdx]?.cost;
+            } else {
+              refund = SPECIAL_TECHS[item.targetId]?.cost;
+            }
+          }
+          if (refund) {
+            for (const [k, v] of Object.entries(refund)) {
+              if (v) player.resources[k as ResourceId] += v;
+            }
+          }
+        }
+        return null;
+      }
+
       case 'cmd_surrender': {
         this.eliminatePlayer(playerId);
         this.checkVictory();
@@ -1357,11 +2001,32 @@ export class GameSimulation {
   }
 
   private setWar(aId: string, bId: string) {
+    this.declareWar(aId, bId, true);
+  }
+
+  /** War is unilateral and immediate (as in Rise of Nations). Cancels pending treaties between the pair. */
+  private declareWar(aId: string, bId: string, silent = false) {
     const a = this.players.get(aId);
     const b = this.players.get(bId);
     if (!a || !b) return;
+    const wasAllied = a.allies.includes(bId);
+    const wasAtWar = a.atWarWith.includes(bId);
     a.allies = a.allies.filter((id) => id !== bId);
     b.allies = b.allies.filter((id) => id !== aId);
+    this.cancelProposalsBetween(aId, bId);
+    if (!wasAtWar) {
+      this.adjustRelation(aId, bId, wasAllied ? -60 : -40);
+      this.peaceOfferCooldownUntil.set(this.pairKey(aId, bId), this.elapsedSec + GameSimulation.WAR_PEACE_COOLDOWN_SEC);
+      if (!silent) {
+        this.diplomacyEvent(
+          wasAllied
+            ? `${a.name} broke the alliance and declared WAR on ${b.name}!`
+            : `${a.name} declared WAR on ${b.name}!`,
+          a,
+          b,
+        );
+      }
+    }
     if (!a.atWarWith.includes(bId)) a.atWarWith.push(bId);
     if (!b.atWarWith.includes(aId)) b.atWarWith.push(aId);
   }
@@ -1537,20 +2202,31 @@ export class GameSimulation {
     if (p.techs.commerce >= 2) mult *= 1.15;
     if (p.techs.commerce >= 5) mult *= 1.2;
     if (p.techs.commerce >= 7) mult *= 1.25;
+    mult *= getMarketCaravanIncomeMult(p.techs);
     const wealthPerTick = Math.max(2, Math.round(base * mult));
     return { wealthPerTick, distanceMult };
   }
 
-  private buildVariedCaravanPath(c1: Vec2, c2: Vec2): Vec2[] {
+  private buildVariedCaravanPath(c1: Vec2, c2: Vec2, pairSeed?: string): Vec2[] {
     const dx = c2.x - c1.x;
     const dy = c2.y - c1.y;
     const d = Math.hypot(dx, dy);
     if (d >= 6) {
+      const aKey = c1.x.toFixed(1) + ',' + c1.y.toFixed(1);
+      const bKey = c2.x.toFixed(1) + ',' + c2.y.toFixed(1);
+      const seed = pairSeed ?? (aKey < bKey ? aKey + '|' + bKey : bKey + '|' + aKey);
+      let h = 2166136261;
+      for (let i = 0; i < seed.length; i++) {
+        h ^= seed.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      const r1 = ((h >>> 0) % 1000) / 1000;
+      const r2 = (((h * 2654435761) >>> 0) % 1000) / 1000;
       const px = -dy / d;
       const py = dx / d;
-      const side = Math.random() < 0.5 ? -1 : 1;
-      const offset = (3 + Math.random() * 5.5) * side;
-      const t = 0.32 + Math.random() * 0.36;
+      const side = (h & 1) === 0 ? -1 : 1;
+      const offset = (2.5 + r1 * 4.0) * side;
+      const t = 0.36 + r2 * 0.28;
       const mx = clamp(c1.x + dx * t + px * offset, 1.5, MAP_WIDTH - 1.5);
       const my = clamp(c1.y + dy * t + py * offset, 1.5, MAP_HEIGHT - 1.5);
       if (this.isWalkable(Math.floor(mx), Math.floor(my), false)) {
@@ -1568,7 +2244,8 @@ export class GameSimulation {
     const p = this.players.get(u.ownerId)!;
     const c1 = buildingCenter(fromCity);
     const c2 = buildingCenter(toCity);
-    const path = this.buildVariedCaravanPath(c1, c2);
+    const pairSeed = fromCity.id < toCity.id ? fromCity.id + '|' + toCity.id : toCity.id + '|' + fromCity.id;
+    const path = this.buildVariedCaravanPath(c1, c2, pairSeed);
     const { wealthPerTick, distanceMult } = this.computeCaravanWealth(p, fromCity, toCity);
     u.caravan = {
       fromCityId: fromCity.id,
@@ -1599,10 +2276,12 @@ export class GameSimulation {
   }
 
   // ===== Main 10 Hz Fixed Step =====
-  step(dt = TICK_DT) {
+  step(rawDt = TICK_DT) {
     if (this.phase !== 'playing') return;
+    const dt = this.pacing === 'standard' ? rawDt * 0.75 : rawDt;
     this.tick++;
     this.elapsedSec += dt;
+    this.updateDiplomacy();
 
     // 1. Decay market prices gently toward baseline
     this.marketDecayTimer += dt;
@@ -1611,8 +2290,10 @@ export class GameSimulation {
       for (const r of TRADE_RESOURCES) {
         const bp = BASE_MARKET_PRICES[r].buy;
         const sp = BASE_MARKET_PRICES[r].sell;
-        this.market.buyPrice[r] = Math.round(this.market.buyPrice[r] + (bp - this.market.buyPrice[r]) * 0.12);
-        this.market.sellPrice[r] = Math.round(this.market.sellPrice[r] + (sp - this.market.sellPrice[r]) * 0.12);
+        // Baseline global recovery (Banking's price stabilization is applied per-player in getPlayerMarketPrices & cmd_market).
+        const recover = 0.12;
+        this.market.buyPrice[r] = Math.round(this.market.buyPrice[r] + (bp - this.market.buyPrice[r]) * recover);
+        this.market.sellPrice[r] = Math.round(this.market.sellPrice[r] + (sp - this.market.sellPrice[r]) * recover);
       }
     }
 
@@ -1660,6 +2341,16 @@ export class GameSimulation {
       if (!owner || owner.eliminated) continue;
       if (b.damageFlash && b.damageFlash > 0) b.damageFlash = Math.max(0, b.damageFlash - dt * 4);
       if (!b.built) continue;
+
+      if (b.assimilationTimer && b.assimilationTimer > 0) {
+        b.assimilationTimer = Math.max(0, b.assimilationTimer - dt);
+        if (b.assimilationTimer <= 0) {
+          b.assimilationTimer = undefined;
+          this.territoryDirty = true;
+          const bc = buildingCenter(b);
+          this.pushEvent({ kind: 'floating_text', x: bc.x, y: bc.y - 0.6, ownerId: owner.id, text: 'City Assimilated!', color: '#4ade80' });
+        }
+      }
 
       // Wonder countdown
       if (b.type === 'wonder' && this.wonderVictory) {
@@ -1710,7 +2401,7 @@ export class GameSimulation {
           }
           const range = bDef.range + extraRange;
           const bc = buildingCenter(b);
-          const target = this.findNearestEnemyUnit(owner, bc.x, bc.y, range, true);
+          const target = this.findNearestEnemyUnit(owner, bc.x, bc.y, range, true, false, b.type === 'tower' || b.type === 'fort');
           if (target) {
             let dmg = bDef.attack * (1 + owner.age * 0.22) + b.garrisonIds.length * 4;
             if (b.type === 'fort' && owner.techs.special['bombardment_2']) dmg *= 1.3;
@@ -1732,18 +2423,79 @@ export class GameSimulation {
     // 6. Units update
     for (const u of Array.from(this.units.values())) {
       if (u.garrisonedIn) continue;
+      if (u.embarkShipId) {
+        const ship = this.units.get(u.embarkShipId);
+        if (!ship || ship.type !== 'transport_ship' || ship.ownerId !== u.ownerId) {
+          u.embarkShipId = undefined;
+        } else if (dist(u.x, u.y, ship.x, ship.y) <= 3.8) {
+          if (!ship.passengerIds) ship.passengerIds = [];
+          const maxP = UNITS.transport_ship.maxPassengers ?? 6;
+          if (ship.passengerIds.length < maxP) {
+            u.garrisonedIn = ship.id;
+            u.state = 'idle';
+            u.path = undefined;
+            u.targetPos = undefined;
+            u.embarkShipId = undefined;
+            ship.passengerIds.push(u.id);
+            continue;
+          }
+          u.embarkShipId = undefined;
+        } else {
+          const shore = this.findNearestLandTile(ship.x, ship.y, 6);
+          if (shore) {
+            u.state = 'move';
+            u.targetPos = { x: shore.x, y: shore.y };
+            if (!u.path || u.path.length === 0) {
+              u.path = this.findPath(u.x, u.y, shore.x, shore.y, false, false, this.hasBuiltDock(u.ownerId));
+            }
+          }
+        }
+      }
       const owner = this.players.get(u.ownerId);
       if (!owner || owner.eliminated) continue;
       u.vx = 0;
       u.vy = 0;
       u.attackCooldown = Math.max(0, u.attackCooldown - dt);
       if (u.recoil > 0) u.recoil = Math.max(0, u.recoil - dt * 5);
+      if (u.rearmTimer && u.rearmTimer > 0) {
+        u.rearmTimer = Math.max(0, u.rearmTimer - dt);
+      }
+      u.generalBuffed = UNITS[u.type].isCombat ? this.hasFriendlyGeneralAura(u, owner) : false;
+      if (u.isDecoy && u.decoyExpiresAt && this.elapsedSec >= u.decoyExpiresAt) {
+        this.removeUnit(u);
+        continue;
+      }
+      if (u.abilityCooldowns) {
+        for (const k of Object.keys(u.abilityCooldowns) as UnitAbilityId[]) {
+          const rem = u.abilityCooldowns[k];
+          if (rem !== undefined && rem > 0) {
+            u.abilityCooldowns[k] = Math.max(0, rem - dt);
+            if (u.abilityCooldowns[k]! <= 0) delete u.abilityCooldowns[k];
+          }
+        }
+      }
+      if (u.type === 'spy') {
+        u.stealthed = !this.isSpyRevealed(u, owner);
+      } else if (u.type === 'submarine') {
+        u.stealthed = !this.isSubmarineRevealed(u, owner);
+      } else if (u.ambushUntil !== undefined) {
+        if (this.elapsedSec >= u.ambushUntil) {
+          u.ambushUntil = undefined;
+          u.stealthed = false;
+        } else {
+          u.stealthed = true;
+        }
+      }
 
       this.updateUnitAttrition(u, owner, dt);
       if (!this.units.has(u.id)) continue; // died to attrition
 
       if (u.type === 'caravan') {
         this.updateCaravan(u, owner, dt);
+      } else if (u.type === 'merchant') {
+        this.updateMerchant(u, owner, dt);
+      } else if (u.type === 'fishing_boat') {
+        this.updateFishingBoat(u, owner, dt);
       } else if (u.type === 'citizen') {
         this.updateCitizen(u, owner, dt);
       } else if (UNITS[u.type].isFlying) {
@@ -1764,6 +2516,17 @@ export class GameSimulation {
       }
     }
 
+    // 7b. Claim Ancient Ruins when any friendly land unit passes within 1.8 tiles
+    this.updateAncientRuins();
+
+    // 7c. Prune expired informer reveals & refresh explored fog maps every 10 ticks
+    if (this.informerReveals.length > 0) {
+      this.informerReveals = this.informerReveals.filter((r) => this.elapsedSec < r.expiresAt);
+    }
+    if (this.tick % 10 === 0) {
+      this.updateExploredMaps();
+    }
+
     // 8. Check victory every 5 ticks
     if (this.tick % 5 === 0) {
       this.checkVictory();
@@ -1782,7 +2545,7 @@ export class GameSimulation {
       let sx: number;
       let sy: number;
       if (UNITS[uType].isNaval) {
-        const wt = this.findNearestWaterTile(bc.x, bc.y, 4);
+        const wt = this.findNearestWaterTile(bc.x, bc.y, 4) ?? this.findNearestWaterTile(bc.x, bc.y, 12);
         if (!wt) return;
         sx = wt.x;
         sy = wt.y;
@@ -1795,6 +2558,10 @@ export class GameSimulation {
       if (uType === 'caravan') {
         owner.caravansBuilt++;
         this.assignBestCaravanRoute(u);
+      } else if (uType === 'merchant') {
+        this.assignNearestRareResource(u);
+      } else if (uType === 'fishing_boat') {
+        this.assignNearestWaterNode(u);
       }
       return;
     }
@@ -1809,6 +2576,7 @@ export class GameSimulation {
       if (targetId.startsWith('special:')) {
         const sid = targetId.slice(8);
         owner.techs.special[sid] = 1;
+        this.refreshCombatUnitStats(owner);
         this.territoryDirty = true;
         const name = SPECIAL_TECHS[sid]?.name ?? sid;
         this.pushEvent({ kind: 'tech_complete', x: bc.x, y: bc.y, ownerId: owner.id, text: name });
@@ -1839,7 +2607,8 @@ export class GameSimulation {
       return;
     }
     const enemy = this.players.get(tileOwner);
-    if (!enemy || !owner.atWarWith.includes(tileOwner)) {
+    // Non-allied foreign territory causes attrition at Peace as well as War (national borders apply).
+    if (!enemy || enemy.eliminated) {
       u.attritionActive = false;
       u.supplied = true;
       return;
@@ -1890,7 +2659,7 @@ export class GameSimulation {
           u.state = 'trade';
         }
       } else if (u.targetPos) {
-        this.moveAlongPath(u, u.targetPos, UNITS.caravan.speed * 0.85, dt);
+        this.moveAlongPath(u, u.targetPos, UNITS.caravan.speed * 0.85 * getMarketCaravanSpeedMult(owner.techs), dt);
       }
       return;
     }
@@ -1914,7 +2683,7 @@ export class GameSimulation {
     const targetIdx = u.caravan.goingToTarget ? u.caravan.pathIndex : u.caravan.pathIndex;
     const wp = path[clamp(targetIdx, 0, path.length - 1)];
     const d = dist(u.x, u.y, wp.x, wp.y);
-    const speed = UNITS.caravan.speed;
+    const speed = UNITS.caravan.speed * getMarketCaravanSpeedMult(owner.techs);
 
     if (d <= speed * dt + 0.12) {
       // Paint road tile under caravan!
@@ -1964,6 +2733,68 @@ export class GameSimulation {
         this.roads.add(rKey);
         this.pendingRoadUpdates.push({ x: rx, y: ry });
       }
+    }
+  }
+
+  private updateMerchant(u: UnitState, owner: PlayerState, dt: number) {
+    if (!u.merchantSite && u.targetPos && (u.state === 'move' || u.state === 'idle')) {
+      const tx = u.targetPos.x;
+      const ty = u.targetPos.y;
+      const site = this.rareResources.find((s) => dist(tx, ty, s.x + 0.5, s.y + 0.5) <= 1.6);
+      if (site) u.merchantSite = { x: site.x, y: site.y };
+    }
+    if (!u.merchantSite) {
+      if (u.state === 'move' && u.targetPos) {
+        if (this.moveAlongPath(u, u.targetPos, this.getUnitSpeed(owner, u), dt)) {
+          u.state = 'idle';
+          u.targetPos = undefined;
+          u.path = undefined;
+        }
+      }
+      return;
+    }
+    const site = this.rareResources.find((s) => s.x === u.merchantSite!.x && s.y === u.merchantSite!.y);
+    if (!site) {
+      u.merchantSite = undefined;
+      return;
+    }
+    const cx = site.x + 0.5;
+    const cy = site.y + 0.5;
+    if (dist(u.x, u.y, cx, cy) > 1.3) {
+      if (!u.targetPos || u.state !== 'move') {
+        u.targetPos = { x: cx, y: cy };
+        u.path = this.findPath(u.x, u.y, cx, cy, false);
+        u.state = 'move';
+      }
+      if (this.moveAlongPath(u, { x: cx, y: cy }, this.getUnitSpeed(owner, u), dt)) {
+        u.state = 'trade';
+      }
+      return;
+    }
+    u.state = 'trade';
+    // Visibly circle/work around the rare resource site like real Rise of Nations
+    const orbitAngle = (this.elapsedSec * 0.9 + (u.id.charCodeAt(u.id.length - 1) || 0)) % (Math.PI * 2);
+    const ox = clamp(cx + Math.cos(orbitAngle) * 0.85, 0.5, MAP_WIDTH - 0.5);
+    const oy = clamp(cy + Math.sin(orbitAngle) * 0.85, 0.5, MAP_HEIGHT - 0.5);
+    u.vx = (ox - u.x) / Math.max(dt, 0.05);
+    u.vy = (oy - u.y) / Math.max(dt, 0.05);
+    u.x = ox;
+    u.y = oy;
+    u.facing = orbitAngle + Math.PI * 0.5;
+    u.merchantTimer = (u.merchantTimer ?? 0) + dt * this.pacingMult;
+    if (u.merchantTimer >= 6) {
+      u.merchantTimer -= 6;
+      const traders = Array.from(this.units.values()).filter(
+        (o) => o.type === 'merchant' && o.ownerId === owner.id && o.merchantSite && o.merchantSite.x === site.x && o.merchantSite.y === site.y && dist(o.x, o.y, cx, cy) <= 1.3,
+      ).length;
+      const crowd = traders > 1 ? 1 / Math.sqrt(traders) : 1;
+      const wealth = Math.max(1, Math.round(7 * getMerchantIncomeMult(owner.techs) * crowd));
+      owner.resources.wealth += wealth;
+      const bonus = site.bonus;
+      const bonusAmt = Math.max(1, Math.round((bonus === 'wealth' ? 3 : 4) * crowd));
+      owner.resources[bonus] += bonusAmt;
+      const text = bonus === 'wealth' ? '+' + (wealth + bonusAmt) + 'W' : '+' + wealth + 'W +' + bonusAmt + ' ' + bonus;
+      this.pushEvent({ kind: 'floating_text', x: u.x, y: u.y - 0.8, ownerId: owner.id, text, color: '#fde047' });
     }
   }
 
@@ -2100,9 +2931,31 @@ export class GameSimulation {
       return;
     }
 
-    let bestGather: { x: number; y: number; resource: ResourceId; d: number } | undefined;
+    // Count active friendly gatherers per economy building so citizens fill every site up to full RoN capacity
+    const workerCounts = new Map<string, number>();
+    for (const other of this.units.values()) {
+      if (other.id === u.id || other.ownerId !== owner.id || other.type !== 'citizen' || other.state !== 'gather') continue;
+      if (other.targetId && this.buildings.has(other.targetId)) {
+        workerCounts.set(other.targetId, (workerCounts.get(other.targetId) ?? 0) + 1);
+      } else if (other.targetPos) {
+        for (const b of this.buildings.values()) {
+          if (b.ownerId !== owner.id || !b.built) continue;
+          const bc = buildingCenter(b);
+          if (dist(other.targetPos.x, other.targetPos.y, bc.x, bc.y) <= 1.6) {
+            workerCounts.set(b.id, (workerCounts.get(b.id) ?? 0) + 1);
+            break;
+          }
+        }
+      }
+    }
+
+    let bestGather: { x: number; y: number; resource: ResourceId; d: number; buildingId?: string } | undefined;
     for (const b of this.buildings.values()) {
       if (b.ownerId !== owner.id || !b.built) continue;
+      const maxW = getBuildingMaxWorkers(b.type);
+      if (maxW <= 0) continue;
+      const curW = workerCounts.get(b.id) ?? 0;
+      if (curW >= maxW) continue;
       const resource: ResourceId | null =
         b.type === 'farm' ? 'food' :
         b.type === 'woodcutter' ? 'timber' :
@@ -2111,8 +2964,8 @@ export class GameSimulation {
       if (!resource) continue;
       const bc = buildingCenter(b);
       const d = dist(u.x, u.y, bc.x, bc.y);
-      if (d <= 16 && (!bestGather || d < bestGather.d)) {
-        bestGather = { x: bc.x, y: bc.y, resource, d };
+      if (d <= 36 && (!bestGather || d < bestGather.d)) {
+        bestGather = { x: bc.x, y: bc.y, resource, d, buildingId: b.id };
       }
     }
     if (!bestGather) {
@@ -2136,49 +2989,380 @@ export class GameSimulation {
     if (!bestGather) return;
     u.state = 'gather';
     u.gatherResource = bestGather.resource;
+    u.targetId = bestGather.buildingId;
     u.targetPos = { x: bestGather.x, y: bestGather.y };
     u.gatherTimer = 0;
     u.path = this.findPath(u.x, u.y, bestGather.x, bestGather.y, false);
   }
 
+  private findNearestEnemyAircraft(owner: PlayerState, x: number, y: number, maxRange: number): UnitState | undefined {
+    let bestBomber: UnitState | undefined;
+    let bestBomberD = maxRange;
+    let bestFighter: UnitState | undefined;
+    let bestFighterD = maxRange;
+    for (const o of this.units.values()) {
+      if (o.garrisonedIn || o.ownerId === owner.id || !owner.atWarWith.includes(o.ownerId)) continue;
+      if (!UNITS[o.type].isFlying) continue;
+      const d = dist(x, y, o.x, o.y);
+      if (o.type === 'bomber' && d <= bestBomberD) {
+        bestBomberD = d;
+        bestBomber = o;
+      } else if (d <= bestFighterD) {
+        bestFighterD = d;
+        bestFighter = o;
+      }
+    }
+    return bestBomber ?? bestFighter;
+  }
+
+  private engageAirTarget(u: UnitState, owner: PlayerState, target: UnitState, dt: number) {
+    const def = UNITS[u.type];
+    const td = dist(u.x, u.y, target.x, target.y);
+    if (td <= def.range + 0.6) {
+      if (u.attackCooldown <= 0) {
+        const mult = def.counters[target.type] ?? 1;
+        this.damageUnit(target, this.getUnitAttack(owner, u.type) * mult, owner.id, u.type);
+        this.pushEvent({ kind: 'musket_shot', x: target.x, y: target.y, ownerId: owner.id });
+        if (!owner.isBot) {
+          const isDogfight = UNITS[target.type].isFlying;
+          this.pushEvent({
+            kind: 'floating_text',
+            x: target.x,
+            y: target.y - 0.35,
+            ownerId: owner.id,
+            text: isDogfight ? 'Intercept!' : 'Strafing!',
+            color: isDogfight ? '#38bdf8' : '#facc15',
+          });
+        }
+        u.attackCooldown = def.attackRate;
+      }
+      u.vx = 0;
+      u.vy = 0;
+      u.facing = Math.atan2(target.y - u.y, target.x - u.x);
+    } else {
+      const nx = (target.x - u.x) / td;
+      const ny = (target.y - u.y) / td;
+      u.vx = nx * def.speed;
+      u.vy = ny * def.speed;
+      u.x += u.vx * dt;
+      u.y += u.vy * dt;
+      u.facing = Math.atan2(ny, nx);
+    }
+  }
+
+  private launchAirStrike(u: UnitState, owner: PlayerState, tx: number, ty: number) {
+    const home = this.findNearestFriendlyAirHome(owner.id, u.x, u.y);
+    const originId = home?.id ?? '';
+    u.patrolCenter = undefined;
+    // Age 7 Orbital Wing performs 4 attack passes; earlier Bombers perform 3 passes; Fighters perform 1 strafe pass.
+    const passesLeft = u.type === 'bomber' ? (owner.age >= 7 ? 4 : 3) : 1;
+    u.escortTargetId = undefined;
+    u.targetId = undefined;
+    u.attackMove = false;
+    u.attackMoveTarget = undefined;
+    u.state = 'strike';
+    u.airStrike = {
+      targetX: tx,
+      targetY: ty,
+      originBuildingId: originId,
+      returning: false,
+      hasDropped: false,
+      passesLeft,
+      orbitAngle: 0,
+      dropCooldown: 0,
+    };
+    u.targetPos = { x: tx, y: ty };
+    u.path = [{ x: tx, y: ty }];
+  }
+
   private updateAircraft(u: UnitState, owner: PlayerState, dt: number) {
     const def = UNITS[u.type];
-    if (u.state !== 'strike' || !u.airStrike) {
+    const speed = this.getUnitSpeed(owner, u);
+    const usesFuel = u.type === 'fighter' || u.type === 'bomber' || u.type === 'recon_plane';
+    const home = this.findNearestFriendlyAirHome(owner.id, u.x, u.y);
+    const nearHome = home ? dist(u.x, u.y, home.x, home.y) <= 2.6 : false;
+
+    if (usesFuel) {
+      const maxFuel = this.getAircraftMaxFuel(owner);
+      u.maxFuel = maxFuel;
+      if (u.fuel === undefined) u.fuel = maxFuel;
+      if (nearHome && (!u.airStrike || u.airStrike.returning) && u.state !== 'move') {
+        u.fuel = Math.min(maxFuel, u.fuel + maxFuel * 0.25 * dt);
+        if (u.hp < u.maxHp) u.hp = Math.min(u.maxHp, u.hp + u.maxHp * 0.12 * dt);
+      } else if (!nearHome) {
+        u.fuel = Math.max(0, u.fuel - dt);
+        if (u.fuel <= maxFuel * 0.15 && home) {
+          if (u.airStrike) {
+            u.airStrike.returning = true;
+          } else if (u.state !== 'return') {
+            u.state = 'return';
+            u.patrolCenter = undefined;
+            u.targetId = undefined;
+            u.attackMove = false;
+            u.attackMoveTarget = undefined;
+            u.targetPos = { x: home.x, y: home.y };
+          }
+        }
+      }
+    } else if (u.type === 'helicopter' && nearHome && u.hp < u.maxHp) {
+      u.hp = Math.min(u.maxHp, u.hp + u.maxHp * 0.12 * dt);
+    }
+
+    // Returning to nearest Airbase / Aircraft Carrier to refuel & repair
+    if (u.state === 'return') {
+      if (!home) {
+        u.state = 'idle';
+        return;
+      }
+      const dHome = dist(u.x, u.y, home.x, home.y);
+      if (dHome <= 2.0) {
+        u.state = 'idle';
+        u.targetPos = undefined;
+        u.path = undefined;
+        u.vx = 0;
+        u.vy = 0;
+      } else {
+        const nx = (home.x - u.x) / dHome;
+        const ny = (home.y - u.y) / dHome;
+        u.vx = nx * speed;
+        u.vy = ny * speed;
+        u.x += u.vx * dt;
+        u.y += u.vy * dt;
+        u.facing = Math.atan2(ny, nx);
+      }
+      return;
+    }
+
+    // Fighter / Recon Plane Patrol (CAP)
+    if (u.patrolCenter && u.state !== 'strike') {
       if (u.type === 'fighter') {
-        const patrolTarget = this.findNearestEnemyUnit(owner, u.x, u.y, Math.max(def.range + 2.5, 6.5), true, true);
-        if (patrolTarget) {
-          const td = dist(u.x, u.y, patrolTarget.x, patrolTarget.y);
-          if (td <= def.range + 0.6) {
+        const airThreat =
+          this.findNearestEnemyAircraft(owner, u.patrolCenter.x, u.patrolCenter.y, 10.0) ??
+          this.findNearestEnemyAircraft(owner, u.x, u.y, 10.0);
+        if (airThreat) {
+          this.engageAirTarget(u, owner, airThreat, dt);
+          return;
+        }
+      }
+      const dCenter = dist(u.x, u.y, u.patrolCenter.x, u.patrolCenter.y);
+      if (dCenter > 3.4) {
+        const nx = (u.patrolCenter.x - u.x) / dCenter;
+        const ny = (u.patrolCenter.y - u.y) / dCenter;
+        u.vx = nx * speed;
+        u.vy = ny * speed;
+        u.x += u.vx * dt;
+        u.y += u.vy * dt;
+        u.facing = Math.atan2(ny, nx);
+      } else {
+        const orbitR = 2.6;
+        u.patrolAngle = (u.patrolAngle ?? Math.atan2(u.y - u.patrolCenter.y, u.x - u.patrolCenter.x)) + (speed / orbitR) * 0.55 * dt;
+        const ox = clamp(u.patrolCenter.x + Math.cos(u.patrolAngle) * orbitR, 0.5, MAP_WIDTH - 0.5);
+        const oy = clamp(u.patrolCenter.y + Math.sin(u.patrolAngle) * orbitR, 0.5, MAP_HEIGHT - 0.5);
+        u.vx = (ox - u.x) / dt;
+        u.vy = (oy - u.y) / dt;
+        u.x = ox;
+        u.y = oy;
+        u.facing = u.patrolAngle + Math.PI * 0.5;
+      }
+      return;
+    }
+
+    if (u.state !== 'strike' || !u.airStrike) {
+      // Explicit Attack order (Fighter chasing/engaging enemy unit or building)
+      if (u.state === 'attack' && u.targetId) {
+        const tu = this.units.get(u.targetId);
+        const tb = this.buildings.get(u.targetId);
+        if ((!tu || tu.garrisonedIn) && !tb) {
+          u.targetId = undefined;
+          if (u.attackMove && u.attackMoveTarget) {
+            u.state = 'move';
+            u.targetPos = u.attackMoveTarget;
+          } else {
+            u.state = 'idle';
+            u.vx = 0;
+            u.vy = 0;
+          }
+          return;
+        }
+        if (tu) {
+          this.engageAirTarget(u, owner, tu, dt);
+          return;
+        }
+        if (tb) {
+          const bc = buildingCenter(tb);
+          const td = dist(u.x, u.y, bc.x, bc.y);
+          if (td <= def.range + tb.size * 0.5 + 0.6) {
             if (u.attackCooldown <= 0) {
-              const mult = def.counters[patrolTarget.type] ?? 1;
-              this.damageUnit(patrolTarget, this.getUnitAttack(owner, u.type) * mult, owner.id, u.type);
-              this.pushEvent({ kind: 'musket_shot', x: patrolTarget.x, y: patrolTarget.y, ownerId: owner.id });
-              if (!owner.isBot) {
-                this.pushEvent({ kind: 'floating_text', x: patrolTarget.x, y: patrolTarget.y - 0.35, ownerId: owner.id, text: 'Strafing!', color: '#facc15' });
-              }
+              const mult = def.counters.building ?? 1;
+              this.damageBuilding(tb, this.getUnitAttack(owner, u.type) * mult, owner.id);
+              this.pushEvent({ kind: 'musket_shot', x: bc.x, y: bc.y, ownerId: owner.id });
               u.attackCooldown = def.attackRate;
             }
             u.vx = 0;
             u.vy = 0;
-            u.facing = Math.atan2(patrolTarget.y - u.y, patrolTarget.x - u.x);
+            u.facing = Math.atan2(bc.y - u.y, bc.x - u.x);
           } else {
-            const nx = (patrolTarget.x - u.x) / td;
-            const ny = (patrolTarget.y - u.y) / td;
+            const nx = (bc.x - u.x) / td;
+            const ny = (bc.y - u.y) / td;
             u.vx = nx * def.speed;
             u.vy = ny * def.speed;
             u.x += u.vx * dt;
             u.y += u.vy * dt;
             u.facing = Math.atan2(ny, nx);
           }
+          return;
+        }
+      }
+
+      // Move / Attack-Move flight order
+      if (u.state === 'move' && u.targetPos) {
+        if (u.attackMove) {
+          if (u.type === 'fighter' || u.type === 'helicopter') {
+            const airThreat = this.findNearestEnemyAircraft(owner, u.x, u.y, 8.5);
+            if (airThreat) {
+              this.engageAirTarget(u, owner, airThreat, dt);
+              return;
+            }
+            const groundThreat = this.findNearestEnemyUnit(owner, u.x, u.y, Math.max(def.range + 2.5, 6.5), true, true);
+            if (groundThreat) {
+              this.engageAirTarget(u, owner, groundThreat, dt);
+              return;
+            }
+          } else if (u.type === 'bomber' && !(u.rearmTimer && u.rearmTimer > 0)) {
+            const enemyUnit = this.findNearestEnemyUnit(owner, u.x, u.y, 7.5, true, false);
+            if (enemyUnit) {
+              this.launchAirStrike(u, owner, enemyUnit.x, enemyUnit.y);
+              return;
+            }
+            let bestBldg: BuildingState | undefined;
+            let bestD = 7.5;
+            for (const eb of this.buildings.values()) {
+              if (eb.ownerId !== owner.id && owner.atWarWith.includes(eb.ownerId)) {
+                const bc = buildingCenter(eb);
+                const d = dist(u.x, u.y, bc.x, bc.y);
+                if (d <= bestD) { bestD = d; bestBldg = eb; }
+              }
+            }
+            if (bestBldg) {
+              const bc = buildingCenter(bestBldg);
+              this.launchAirStrike(u, owner, bc.x, bc.y);
+              return;
+            }
+          }
+        }
+        const md = dist(u.x, u.y, u.targetPos.x, u.targetPos.y);
+        if (md <= def.speed * dt + 0.25) {
+          u.x = u.targetPos.x;
+          u.y = u.targetPos.y;
+          u.vx = 0;
+          u.vy = 0;
+          u.state = 'idle';
+          u.targetPos = undefined;
+          u.path = undefined;
+          u.attackMove = false;
+          u.attackMoveTarget = undefined;
+        } else {
+          const nx = (u.targetPos.x - u.x) / md;
+          const ny = (u.targetPos.y - u.y) / md;
+          u.vx = nx * def.speed;
+          u.vy = ny * def.speed;
+          u.x += u.vx * dt;
+          u.y += u.vy * dt;
+          u.facing = Math.atan2(ny, nx);
+        }
+        return;
+      }
+
+      // Passive repair when idle near a friendly Airbase
+      if (u.hp < u.maxHp) {
+        for (const b of this.buildings.values()) {
+          if (b.ownerId === owner.id && b.type === 'airbase' && b.built) {
+            const bc = buildingCenter(b);
+            if (dist(u.x, u.y, bc.x, bc.y) <= 3.5) {
+              u.hp = Math.min(u.maxHp, u.hp + u.maxHp * 0.08 * dt);
+              break;
+            }
+          }
+        }
+      }
+
+      // Fighter escorting a friendly Bomber
+      if (u.type === 'fighter' && u.escortTargetId) {
+        const bomber = this.units.get(u.escortTargetId);
+        if (!bomber || (bomber.ownerId !== owner.id && !owner.allies.includes(bomber.ownerId))) {
+          u.escortTargetId = undefined;
+          return;
+        }
+        // Priority 1: intercept enemy aircraft threatening the Bomber
+        const airThreat = this.findNearestEnemyAircraft(owner, bomber.x, bomber.y, 8.5);
+        if (airThreat) {
+          this.engageAirTarget(u, owner, airThreat, dt);
+          return;
+        }
+        // Priority 2: engage enemy Anti-Air near the Bomber
+        let aaThreat: UnitState | undefined;
+        let aaBest = 5.5;
+        for (const o of this.units.values()) {
+          if (o.type === 'anti_air' && !o.garrisonedIn && owner.atWarWith.includes(o.ownerId)) {
+            const d = dist(bomber.x, bomber.y, o.x, o.y);
+            if (d <= aaBest) { aaBest = d; aaThreat = o; }
+          }
+        }
+        if (aaThreat) {
+          this.engageAirTarget(u, owner, aaThreat, dt);
+          return;
+        }
+        // Otherwise fly in wingman formation alongside the Bomber
+        const formX = clamp(bomber.x + Math.cos(bomber.facing + 0.85) * 1.4, 0.5, MAP_WIDTH - 0.5);
+        const formY = clamp(bomber.y + Math.sin(bomber.facing + 0.85) * 1.4, 0.5, MAP_HEIGHT - 0.5);
+        const fd = dist(u.x, u.y, formX, formY);
+        if (fd > 0.25) {
+          const stepSpeed = Math.min(def.speed, fd / Math.max(dt, 0.05));
+          const nx = (formX - u.x) / fd;
+          const ny = (formY - u.y) / fd;
+          u.vx = nx * stepSpeed;
+          u.vy = ny * stepSpeed;
+          u.x += u.vx * dt;
+          u.y += u.vy * dt;
+          u.facing = Math.atan2(ny, nx);
+        } else {
+          u.facing = bomber.facing;
+        }
+        return;
+      }
+
+      // Idle Fighter & Helicopter air-superiority patrol: prioritize enemy aircraft first, then ground/naval
+      if (u.type === 'fighter' || u.type === 'helicopter') {
+        const airTarget = this.findNearestEnemyAircraft(owner, u.x, u.y, 8.5);
+        if (airTarget) {
+          this.engageAirTarget(u, owner, airTarget, dt);
+          return;
+        }
+        const patrolTarget = this.findNearestEnemyUnit(owner, u.x, u.y, Math.max(def.range + 2.5, 6.5), true, true);
+        if (patrolTarget) {
+          this.engageAirTarget(u, owner, patrolTarget, dt);
         }
       }
       return;
     }
 
+    // Fighter on strike still prioritizes intercepting enemy aircraft along its flight path
+    if (u.type === 'fighter' && !u.airStrike.returning) {
+      const airThreat = this.findNearestEnemyAircraft(owner, u.x, u.y, 5.0);
+      if (airThreat) {
+        this.engageAirTarget(u, owner, airThreat, dt);
+        return;
+      }
+    }
+
     const target = u.airStrike.returning
       ? (() => {
           const ab = this.buildings.get(u.airStrike!.originBuildingId);
-          return ab ? buildingCenter(ab) : { x: u.x, y: u.y };
+          if (ab) return buildingCenter(ab);
+          const cu = this.units.get(u.airStrike!.originBuildingId);
+          if (cu && cu.type === 'aircraft_carrier') return { x: cu.x, y: cu.y };
+          const fallback = this.findNearestFriendlyAirHome(owner.id, u.x, u.y);
+          return fallback ? { x: fallback.x, y: fallback.y } : { x: u.x, y: u.y };
         })()
       : { x: u.airStrike.targetX, y: u.airStrike.targetY };
 
@@ -2253,6 +3437,12 @@ export class GameSimulation {
       } else {
         u.state = 'idle';
         u.airStrike = undefined;
+        u.rearmTimer = this.getAirRearmTime(owner, u.type);
+        u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * 0.25));
+        if (u.maxFuel) u.fuel = u.maxFuel;
+        if (!owner.isBot) {
+          this.pushEvent({ kind: 'floating_text', x: u.x, y: u.y - 0.5, ownerId: owner.id, text: 'Rearming', color: '#38bdf8' });
+        }
       }
     } else {
       const nx = (target.x - u.x) / d;
@@ -2272,7 +3462,10 @@ export class GameSimulation {
     if (u.state === 'attack' && u.targetId) {
       const tu = this.units.get(u.targetId);
       const tb = this.buildings.get(u.targetId);
-      if (!tu && !tb) {
+      const targetFriendly =
+        (tu && (tu.ownerId === owner.id || owner.allies.includes(tu.ownerId))) ||
+        (tb && (tb.ownerId === owner.id || owner.allies.includes(tb.ownerId)));
+      if ((!tu && !tb) || targetFriendly) {
         u.targetId = undefined;
         if (u.attackMove && u.attackMoveTarget) {
           u.state = 'move';
@@ -2290,7 +3483,7 @@ export class GameSimulation {
             }
           } else {
             u.targetPos = { x: u.attackMoveTarget.x, y: u.attackMoveTarget.y };
-            u.path = this.findPath(u.x, u.y, u.targetPos.x, u.targetPos.y, Boolean(def.isFlying));
+            u.path = this.findPath(u.x, u.y, u.targetPos.x, u.targetPos.y, Boolean(def.isFlying), false, this.hasBuiltDock(owner.id));
           }
         } else {
           u.state = 'idle';
@@ -2300,9 +3493,11 @@ export class GameSimulation {
         return;
       }
       const pos = tu ? { x: tu.x, y: tu.y } : buildingCenter(tb!);
-      const extraDist = tb ? tb.size * 0.5 : 0.25;
-      const d = dist(u.x, u.y, pos.x, pos.y);
-      if (d <= def.range + extraDist) {
+      const extraDist = tb ? tb.size * 0.5 + 0.35 : 0.3;
+      const uRange = this.getUnitRange(owner, u.type);
+      const d = tu ? dist(u.x, u.y, pos.x, pos.y) : distToBuildingEdge(u.x, u.y, tb!);
+      const inRange = tu ? d <= uRange + 0.35 : d <= uRange + 0.55;
+      if (inRange) {
         u.facing = Math.atan2(pos.y - u.y, pos.x - u.x);
         if (u.attackCooldown <= 0) {
           this.performUnitAttack(u, owner, tu, tb);
@@ -2325,9 +3520,9 @@ export class GameSimulation {
           }
           movementTarget = u.targetPos ?? pos;
         } else if (!u.path || u.path.length === 0 || this.tick % 12 === 0) {
-          u.path = this.findPath(u.x, u.y, pos.x, pos.y, false);
+          u.path = this.findPath(u.x, u.y, pos.x, pos.y, false, false, this.hasBuiltDock(owner.id));
         }
-        this.moveAlongPath(u, movementTarget, def.speed, dt);
+        this.moveAlongPath(u, movementTarget, this.getUnitSpeed(owner, u), dt);
       }
       return;
     }
@@ -2351,7 +3546,7 @@ export class GameSimulation {
                 u.targetPos = route.target;
                 u.path = route.path;
               } else {
-                u.path = this.findPath(u.x, u.y, enemyUnit.x, enemyUnit.y, Boolean(def.isFlying));
+                u.path = this.findPath(u.x, u.y, enemyUnit.x, enemyUnit.y, Boolean(def.isFlying), false, this.hasBuiltDock(owner.id));
               }
               return;
             }
@@ -2374,7 +3569,7 @@ export class GameSimulation {
                   u.targetPos = route.target;
                   u.path = route.path;
                 } else {
-                  u.path = this.findPath(u.x, u.y, bc.x, bc.y, Boolean(def.isFlying));
+                  u.path = this.findPath(u.x, u.y, bc.x, bc.y, Boolean(def.isFlying), false, this.hasBuiltDock(owner.id));
                 }
                 return;
               }
@@ -2382,11 +3577,23 @@ export class GameSimulation {
           }
         }
       }
-      let moveSpeed = def.speed;
-      if (def.isNaval) {
-        if (owner.techs.special['navigation_1']) moveSpeed *= 1.2;
-        if (owner.techs.special['armada_3']) moveSpeed *= 1.35;
+      // Opportunistic naval broadsides: combat ships fire at enemies within weapon range even on normal move orders
+      if (def.isNaval && def.isCombat && !u.attackMove && u.attackCooldown <= 0) {
+        const uRange = this.getUnitRange(owner, u.type);
+        const canDetect = u.type === 'light_ship' || u.type === 'aircraft_carrier';
+        const nearShipOrShore = this.findNearestEnemyUnit(owner, u.x, u.y, uRange + 0.35, true, Boolean(def.canTargetAir), canDetect);
+        if (nearShipOrShore) {
+          this.performUnitAttack(u, owner, nearShipOrShore, undefined);
+          u.attackCooldown = def.attackRate;
+        } else {
+          const nearBldg = this.findNearestEnemyBuilding(owner, u.x, u.y, uRange + 0.55);
+          if (nearBldg && distToBuildingEdge(u.x, u.y, nearBldg) <= uRange + 0.55) {
+            this.performUnitAttack(u, owner, undefined, nearBldg);
+            u.attackCooldown = def.attackRate;
+          }
+        }
       }
+      const moveSpeed = this.getUnitSpeed(owner, u);
       if (this.moveAlongPath(u, u.targetPos, moveSpeed, dt)) {
         u.state = 'idle';
         u.targetPos = undefined;
@@ -2399,10 +3606,12 @@ export class GameSimulation {
 
     // Idle auto-acquire nearby enemies
     if (def.isCombat && u.attackCooldown <= 0) {
-      const enemyUnit = this.findNearestEnemyUnit(owner, u.x, u.y, Math.max(def.range + 1.5, 3.8), Boolean(def.isNaval), Boolean(def.canTargetAir));
+      const uRange = this.getUnitRange(owner, u.type);
+      const canDetect = u.type === 'scout' || u.type === 'spy' || u.type === 'light_ship' || u.type === 'aircraft_carrier';
+      const enemyUnit = this.findNearestEnemyUnit(owner, u.x, u.y, Math.max(uRange + 1.5, 3.8), Boolean(def.isNaval), Boolean(def.canTargetAir), canDetect);
       if (enemyUnit) {
         const d = dist(u.x, u.y, enemyUnit.x, enemyUnit.y);
-        if (d <= def.range + 0.3) {
+        if (d <= uRange + 0.3) {
           u.facing = Math.atan2(enemyUnit.y - u.y, enemyUnit.x - u.x);
           this.performUnitAttack(u, owner, enemyUnit, undefined);
           u.attackCooldown = def.attackRate;
@@ -2417,20 +3626,20 @@ export class GameSimulation {
           } else {
             u.state = 'attack';
             u.targetId = enemyUnit.id;
-            u.path = this.findPath(u.x, u.y, enemyUnit.x, enemyUnit.y, false);
+            u.path = this.findPath(u.x, u.y, enemyUnit.x, enemyUnit.y, false, false, this.hasBuiltDock(owner.id));
           }
         }
         return;
       }
-      const enemyBldg = this.findNearestEnemyBuilding(owner, u.x, u.y, def.range + 1.2);
+      const enemyBldg = this.findNearestEnemyBuilding(owner, u.x, u.y, uRange + 1.8);
       if (enemyBldg) {
         const bc = buildingCenter(enemyBldg);
-        if (dist(u.x, u.y, bc.x, bc.y) <= def.range + enemyBldg.size * 0.5) {
+        if (distToBuildingEdge(u.x, u.y, enemyBldg) <= uRange + 0.55) {
           u.facing = Math.atan2(bc.y - u.y, bc.x - u.x);
           this.performUnitAttack(u, owner, undefined, enemyBldg);
           u.attackCooldown = def.attackRate;
         } else if (def.isNaval) {
-          const extraDist = enemyBldg.size * 0.5;
+          const extraDist = enemyBldg.size * 0.5 + 0.35;
           const route = this.findNavalFiringRoute(u, bc, extraDist);
           if (route) {
             u.state = 'attack';
@@ -2442,31 +3651,386 @@ export class GameSimulation {
       }
     }
 
-    // Autonomous random exploration for idle Scouts
-    if (u.type === 'scout' && u.state === 'idle') {
-      if (Math.random() < 0.08) {
-        const canEmbark = this.hasBuiltDock(owner.id);
-        for (let attempt = 0; attempt < 16; attempt++) {
-          const rx = Math.floor(Math.random() * MAP_WIDTH);
-          const ry = Math.floor(Math.random() * MAP_HEIGHT);
-          if (!this.isWalkable(rx, ry, false, false) && !(canEmbark && this.mapData.tiles[ry * MAP_WIDTH + rx] === 'water')) continue;
-          const d = dist(u.x, u.y, rx + 0.5, ry + 0.5);
-          if (d < 8) continue;
-          const path = this.findPath(u.x, u.y, rx + 0.5, ry + 0.5, false, false, canEmbark);
-          if (path.length > 0) {
-            u.state = 'move';
-            u.targetPos = { x: rx + 0.5, y: ry + 0.5 };
-            u.path = path;
-            break;
+    // Autonomous exploration for Scouts when autoExplore is enabled
+    if (u.type === 'scout' && u.state === 'idle' && u.autoExplore) {
+      if (Math.random() < 0.35) {
+        this.assignScoutExploreTarget(u, owner);
+      }
+    }
+  }
+
+  private updateExploredMaps() {
+    for (const p of this.players.values()) {
+      if (p.eliminated) continue;
+      let exp = this.exploredMaps.get(p.id);
+      if (!exp) {
+        exp = new Uint8Array(MAP_WIDTH * MAP_HEIGHT);
+        this.exploredMaps.set(p.id, exp);
+      }
+      const vis = this.getVisibilityMask(p.id);
+      for (let i = 0; i < vis.length; i++) {
+        if (vis[i]) exp[i] = 1;
+      }
+    }
+  }
+
+  private updateAncientRuins() {
+    const rewards: Array<{ res: ResourceId; amt: number; label: string; color: string }> = [
+      { res: 'food', amt: 150, label: '+150 Food', color: '#4ade80' },
+      { res: 'timber', amt: 150, label: '+150 Timber', color: '#a3e635' },
+      { res: 'metal', amt: 150, label: '+150 Metal', color: '#94a3b8' },
+      { res: 'wealth', amt: 150, label: '+150 Wealth', color: '#facc15' },
+      { res: 'knowledge', amt: 100, label: '+100 Knowledge', color: '#38bdf8' },
+    ];
+    for (let i = 0; i < this.ancientRuins.length; i++) {
+      const ruin = this.ancientRuins[i];
+      if (ruin.claimed) continue;
+      const rx = ruin.x + 0.5;
+      const ry = ruin.y + 0.5;
+      for (const u of this.units.values()) {
+        if (u.garrisonedIn || u.isDecoy) continue;
+        const def = UNITS[u.type];
+        if (def.isFlying || def.isNaval) continue;
+        if (dist(u.x, u.y, rx, ry) <= 1.8) {
+          const owner = this.players.get(u.ownerId);
+          if (!owner || owner.eliminated) continue;
+          ruin.claimed = true;
+          const rew = rewards[i % rewards.length];
+          owner.resources[rew.res] += rew.amt;
+          this.pushEvent({
+            kind: 'floating_text',
+            x: rx,
+            y: ry - 0.5,
+            ownerId: owner.id,
+            text: `Ancient Ruins: ${rew.label}!`,
+            color: rew.color,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  private assignNearestRareResource(u: UnitState) {
+    if (this.rareResources.length === 0) return;
+    const claimed = new Set<string>();
+    for (const o of this.units.values()) {
+      if (o.ownerId === u.ownerId && o.type === 'merchant' && o.merchantSite) {
+        claimed.add(o.merchantSite.x + ',' + o.merchantSite.y);
+      }
+    }
+    const pool = this.rareResources.filter((s) => !claimed.has(s.x + ',' + s.y));
+    const list = pool.length > 0 ? pool : this.rareResources;
+    let best = list[0];
+    let bestD = Infinity;
+    for (const s of list) {
+      const d = dist(u.x, u.y, s.x + 0.5, s.y + 0.5);
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    if (!best) return;
+    u.merchantSite = { x: best.x, y: best.y };
+    u.targetPos = { x: best.x + 0.5, y: best.y + 0.5 };
+    u.path = this.findPath(u.x, u.y, best.x + 0.5, best.y + 0.5, false);
+    u.state = 'move';
+  }
+
+  private assignNearestWaterNode(u: UnitState) {
+    if (this.waterResources.length === 0) return;
+    let best: WaterResourceNode | undefined;
+    let bestD = Infinity;
+    for (const wn of this.waterResources) {
+      const d = dist(u.x, u.y, wn.x + 0.5, wn.y + 0.5);
+      if (d < bestD) { bestD = d; best = wn; }
+    }
+    if (!best) return;
+    u.state = 'gather';
+    u.waterNodeId = best.id;
+    u.gatherResource = 'food';
+    u.gatherTimer = 0;
+    const route = this.findNavalRoute(u.x, u.y, best.x + 0.5, best.y + 0.5);
+    u.targetPos = route ? route.target : { x: best.x + 0.5, y: best.y + 0.5 };
+    u.path = route?.path ?? [{ x: best.x + 0.5, y: best.y + 0.5 }];
+  }
+
+  private updateFishingBoat(u: UnitState, owner: PlayerState, dt: number) {
+    const speed = this.getUnitSpeed(owner, u);
+    if (u.state === 'move' && u.targetPos) {
+      if (this.moveAlongPath(u, u.targetPos, speed, dt)) {
+        u.state = 'idle';
+        u.targetPos = undefined;
+      }
+      return;
+    }
+    if (u.state === 'idle') {
+      if (!u.waterNodeId) this.assignNearestWaterNode(u);
+      return;
+    }
+    if (u.state === 'gather') {
+      let node = this.waterResources.find((wn) => wn.id === u.waterNodeId);
+      if (!node) {
+        this.assignNearestWaterNode(u);
+        node = this.waterResources.find((wn) => wn.id === u.waterNodeId);
+        if (!node) { u.state = 'idle'; return; }
+      }
+      const nx = node.x + 0.5;
+      const ny = node.y + 0.5;
+      if (dist(u.x, u.y, nx, ny) > 1.65) {
+        if (!u.path || u.path.length === 0) {
+          const route = this.findNavalRoute(u.x, u.y, nx, ny);
+          u.path = route?.path ?? [{ x: nx, y: ny }];
+        }
+        this.moveAlongPath(u, { x: nx, y: ny }, speed, dt);
+        return;
+      }
+      u.gatherTimer = (u.gatherTimer ?? 0) + dt;
+      if (u.gatherTimer >= 2.0) {
+        u.gatherTimer = 0;
+        if (node.kind === 'oil') {
+          const oilAmt = Math.round(12 * this.getGatherMult(owner, 'oil') * this.pacingMult);
+          owner.resources.oil += oilAmt;
+          if (!owner.isBot) {
+            this.pushEvent({ kind: 'floating_text', x: u.x, y: u.y - 0.5, ownerId: owner.id, text: `+${oilAmt} Oil`, color: '#94a3b8' });
+          }
+        } else {
+          const foodAmt = Math.round((node.kind === 'whale' ? 12 : 14) * this.getGatherMult(owner, 'food') * this.pacingMult);
+          owner.resources.food += foodAmt;
+          if (node.kind === 'whale') {
+            const wealthAmt = Math.round(10 * this.getGatherMult(owner, 'wealth') * this.pacingMult);
+            owner.resources.wealth += wealthAmt;
+            if (!owner.isBot) {
+              this.pushEvent({ kind: 'floating_text', x: u.x, y: u.y - 0.5, ownerId: owner.id, text: `+${foodAmt}F +${wealthAmt}W`, color: '#38bdf8' });
+            }
           }
         }
       }
     }
   }
 
+  private handleUnitAbility(
+    player: PlayerState,
+    msg: Extract<ClientMessage, { type: 'cmd_unit_ability' }>,
+  ): string | null {
+    const u = this.units.get(msg.unitId);
+    if (!u || u.ownerId !== player.id || u.garrisonedIn) return 'Invalid unit';
+    const remCd = u.abilityCooldowns?.[msg.ability] ?? 0;
+    if (remCd > 0) return `Ability on cooldown (${Math.ceil(remCd)}s)`;
+    if (!u.abilityCooldowns) u.abilityCooldowns = {};
+
+    const setCd = (sec: number) => {
+      u.abilityCooldowns![msg.ability] = sec;
+    };
+
+    if (u.type === 'general') {
+      const r = 6.5;
+      if (msg.ability === 'entrench') {
+        let affected = 0;
+        for (const f of this.units.values()) {
+          if (f.garrisonedIn || (f.ownerId !== player.id && !player.allies.includes(f.ownerId))) continue;
+          if (f.type === 'light_infantry' || f.type === 'heavy_infantry' || f.type === 'ranged' || f.type === 'siege' || f.type === 'anti_air') {
+            if (dist(u.x, u.y, f.x, f.y) <= r) {
+              f.entrenchedUntil = this.elapsedSec + 15;
+              affected++;
+            }
+          }
+        }
+        setCd(25);
+        this.pushEvent({ kind: 'floating_text', x: u.x, y: u.y - 0.6, ownerId: player.id, text: `Entrench! (${affected})`, color: '#93c5fd' });
+        return null;
+      }
+      if (msg.ability === 'forced_march') {
+        let affected = 0;
+        for (const f of this.units.values()) {
+          if (f.garrisonedIn || (f.ownerId !== player.id && !player.allies.includes(f.ownerId))) continue;
+          const def = UNITS[f.type];
+          if (!def.isFlying && !def.isNaval && dist(u.x, u.y, f.x, f.y) <= r) {
+            f.forcedMarchUntil = this.elapsedSec + 12;
+            affected++;
+          }
+        }
+        setCd(25);
+        this.pushEvent({ kind: 'floating_text', x: u.x, y: u.y - 0.6, ownerId: player.id, text: `Forced March! (${affected})`, color: '#facc15' });
+        return null;
+      }
+      if (msg.ability === 'ambush') {
+        let affected = 0;
+        for (const f of this.units.values()) {
+          if (f.garrisonedIn || (f.ownerId !== player.id && !player.allies.includes(f.ownerId))) continue;
+          if (f.type === 'light_infantry' || f.type === 'heavy_infantry' || f.type === 'ranged' || f.type === 'light_cavalry' || f.type === 'cavalry') {
+            if (dist(u.x, u.y, f.x, f.y) <= r) {
+              f.ambushUntil = this.elapsedSec + 12;
+              f.stealthed = true;
+              affected++;
+            }
+          }
+        }
+        setCd(35);
+        this.pushEvent({ kind: 'floating_text', x: u.x, y: u.y - 0.6, ownerId: player.id, text: `Ambush! (${affected})`, color: '#a78bfa' });
+        return null;
+      }
+      if (msg.ability === 'decoy_army') {
+        const cx = msg.x !== undefined ? clamp(msg.x, 1, MAP_WIDTH - 1) : u.x;
+        const cy = msg.y !== undefined ? clamp(msg.y, 1, MAP_HEIGHT - 1) : u.y;
+        const baseX = dist(u.x, u.y, cx, cy) <= 7 ? cx : u.x;
+        const baseY = dist(u.x, u.y, cx, cy) <= 7 ? cy : u.y;
+        for (let i = 0; i < 3; i++) {
+          const ang = (i / 3) * Math.PI * 2;
+          const d = this.spawnUnit(player.id, 'heavy_infantry', baseX + Math.cos(ang) * 1.1, baseY + Math.sin(ang) * 1.1);
+          d.hp = 1;
+          d.maxHp = 1;
+          d.isDecoy = true;
+          d.decoyExpiresAt = this.elapsedSec + 18;
+        }
+        setCd(40);
+        this.pushEvent({ kind: 'floating_text', x: baseX, y: baseY - 0.6, ownerId: player.id, text: 'Decoy Army!', color: '#c084fc' });
+        return null;
+      }
+      return 'General cannot use that ability';
+    }
+
+    if (u.type === 'spy') {
+      if (msg.ability === 'bribe') {
+        let target: UnitState | undefined = msg.targetId ? this.units.get(msg.targetId) : undefined;
+        if (!target) {
+          let bestD = 6.5;
+          for (const o of this.units.values()) {
+            if (o.garrisonedIn || o.ownerId === player.id || player.allies.includes(o.ownerId)) continue;
+            const oDef = UNITS[o.type];
+            if (o.type === 'general' || o.type === 'spy' || oDef.isNaval || oDef.isFlying || o.isDecoy) continue;
+            const d = dist(u.x, u.y, o.x, o.y);
+            if (d <= bestD) { bestD = d; target = o; }
+          }
+        }
+        if (!target || target.ownerId === player.id || player.allies.includes(target.ownerId)) return 'No enemy land unit in range to bribe (6.5 tiles)';
+        const tDef = UNITS[target.type];
+        if (target.type === 'general' || target.type === 'spy' || tDef.isNaval || tDef.isFlying || target.isDecoy) return 'Cannot bribe that unit';
+        if (dist(u.x, u.y, target.x, target.y) > 6.5) return 'Target out of Bribe range';
+        if (!this.spend(player, { wealth: 120 })) return 'Need 120 Wealth to Bribe';
+        target.ownerId = player.id;
+        target.state = 'idle';
+        target.targetId = undefined;
+        target.attackMove = false;
+        target.path = undefined;
+        setCd(30);
+        this.pushEvent({ kind: 'floating_text', x: target.x, y: target.y - 0.6, ownerId: player.id, text: 'Bribed!', color: '#facc15' });
+        return null;
+      }
+      if (msg.ability === 'informer') {
+        let rx = msg.x ?? u.x;
+        let ry = msg.y ?? u.y;
+        if (msg.targetId) {
+          const tu = this.units.get(msg.targetId);
+          const tb = this.buildings.get(msg.targetId);
+          if (tu) { rx = tu.x; ry = tu.y; }
+          else if (tb) { const bc = buildingCenter(tb); rx = bc.x; ry = bc.y; }
+        } else if (msg.x === undefined) {
+          const nearB = this.findNearestEnemyBuilding(player, u.x, u.y, 12);
+          const nearU = this.findNearestEnemyUnit(player, u.x, u.y, 12, true, true, true);
+          if (nearB) { const bc = buildingCenter(nearB); rx = bc.x; ry = bc.y; }
+          else if (nearU) { rx = nearU.x; ry = nearU.y; }
+        }
+        this.informerReveals.push({ ownerId: player.id, x: rx, y: ry, radius: 9.0, expiresAt: this.elapsedSec + 20 });
+        setCd(25);
+        this.pushEvent({ kind: 'floating_text', x: rx, y: ry - 0.6, ownerId: player.id, text: 'Informer Planted (20s)!', color: '#38bdf8' });
+        return null;
+      }
+      if (msg.ability === 'counter_intel') {
+        let eliminated = 0;
+        for (const o of Array.from(this.units.values())) {
+          if (o.garrisonedIn || o.ownerId === player.id || player.allies.includes(o.ownerId)) continue;
+          if (o.type === 'spy' && dist(u.x, u.y, o.x, o.y) <= 7.0) {
+            o.stealthed = false;
+            this.pushEvent({ kind: 'unit_death', x: o.x, y: o.y, ownerId: o.ownerId });
+            this.removeUnit(o);
+            eliminated++;
+          }
+        }
+        setCd(25);
+        this.pushEvent({
+          kind: 'floating_text',
+          x: u.x,
+          y: u.y - 0.6,
+          ownerId: player.id,
+          text: eliminated > 0 ? `Counter-Intel: ${eliminated} Spy neutralized!` : 'Counter-Intel Sweep',
+          color: '#c084fc',
+        });
+        return null;
+      }
+      return 'Spy cannot use that ability';
+    }
+    return 'Unit has no active abilities';
+  }
+
+  private assignScoutExploreTarget(u: UnitState, owner: PlayerState) {
+    const canEmbark = this.hasBuiltDock(owner.id);
+
+    // 1. Prioritize nearest unclaimed Ancient Ruin
+    const unclaimed = this.ancientRuins
+      .filter((r) => !r.claimed)
+      .sort((a, b) => dist(u.x, u.y, a.x + 0.5, a.y + 0.5) - dist(u.x, u.y, b.x + 0.5, b.y + 0.5));
+    for (const ruin of unclaimed) {
+      const path = this.findPath(u.x, u.y, ruin.x + 0.5, ruin.y + 0.5, false, false, canEmbark);
+      if (path.length > 0) {
+        u.state = 'move';
+        u.targetPos = { x: ruin.x + 0.5, y: ruin.y + 0.5 };
+        u.path = path;
+        return;
+      }
+    }
+
+    // 2. Seek nearest unexplored fog tile on a coarse 3-tile grid
+    const explored = this.exploredMaps.get(owner.id);
+    if (explored) {
+      const frontier: Array<{ x: number; y: number; d: number }> = [];
+      for (let y = 2; y < MAP_HEIGHT - 2; y += 3) {
+        for (let x = 2; x < MAP_WIDTH - 2; x += 3) {
+          if (explored[y * MAP_WIDTH + x]) continue;
+          if (!this.isWalkable(x, y, false, false) && !(canEmbark && this.mapData.tiles[y * MAP_WIDTH + x] === 'water')) continue;
+          const d = dist(u.x, u.y, x + 0.5, y + 0.5);
+          if (d >= 3) frontier.push({ x, y, d });
+        }
+      }
+      frontier.sort((a, b) => a.d - b.d);
+      for (let i = 0; i < Math.min(12, frontier.length); i++) {
+        const f = frontier[i];
+        const path = this.findPath(u.x, u.y, f.x + 0.5, f.y + 0.5, false, false, canEmbark);
+        if (path.length > 0) {
+          u.state = 'move';
+          u.targetPos = { x: f.x + 0.5, y: f.y + 0.5 };
+          u.path = path;
+          return;
+        }
+      }
+    }
+
+    // 3. Fallback if map is completely explored
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const rx = Math.floor(Math.random() * MAP_WIDTH);
+      const ry = Math.floor(Math.random() * MAP_HEIGHT);
+      if (!this.isWalkable(rx, ry, false, false) && !(canEmbark && this.mapData.tiles[ry * MAP_WIDTH + rx] === 'water')) continue;
+      const d = dist(u.x, u.y, rx + 0.5, ry + 0.5);
+      if (d < 10) continue;
+      const path = this.findPath(u.x, u.y, rx + 0.5, ry + 0.5, false, false, canEmbark);
+      if (path.length > 0) {
+        u.state = 'move';
+        u.targetPos = { x: rx + 0.5, y: ry + 0.5 };
+        u.path = path;
+        break;
+      }
+    }
+  }
+
   private performUnitAttack(u: UnitState, owner: PlayerState, tu?: UnitState, tb?: BuildingState) {
+    if (u.ambushUntil !== undefined) {
+      u.ambushUntil = undefined;
+      u.stealthed = false;
+    }
+    if (u.type === 'submarine') {
+      u.revealUntil = this.elapsedSec + 2.5;
+      u.stealthed = false;
+    }
     const def = UNITS[u.type];
-    const baseDmg = this.getUnitAttack(owner, u.type);
+    const auraMult = this.hasFriendlyGeneralAura(u, owner) ? 1.15 : 1.0;
+    const baseDmg = u.isDecoy ? 0 : this.getUnitAttack(owner, u.type) * auraMult;
     u.recoil = 1.0;
 
     if (tu) {
@@ -2486,14 +4050,42 @@ export class GameSimulation {
       const mult = def.counters.building ?? 1.0;
       const bc = buildingCenter(tb);
       this.damageBuilding(tb, baseDmg * mult, owner.id);
+      if (u.type === 'spy') {
+        if (tb.queue.length > 0) {
+          tb.queue[0].progress = Math.max(0, tb.queue[0].progress - 0.35);
+        }
+        this.pushEvent({ kind: 'floating_text', x: bc.x, y: bc.y - 0.5, ownerId: owner.id, text: 'Sabotaged!', color: '#c084fc' });
+      }
       const evKind = u.type === 'siege' || Boolean(UNITS[u.type].isNaval) ? 'cannon_boom' : u.type === 'ranged' ? (owner.age >= 3 ? 'musket_shot' : 'arrow_shot') : 'melee_hit';
       this.pushEvent({ kind: evKind, x: u.x, y: u.y, tx: bc.x, ty: bc.y, ownerId: owner.id });
     }
   }
 
   private damageUnit(u: UnitState, dmg: number, attackerId: string, _sourceType: string) {
-    u.hp -= dmg;
+    const defenderOwner = this.players.get(u.ownerId);
+    let finalDmg = defenderOwner && this.hasFriendlyGeneralAura(u, defenderOwner) ? dmg / 1.15 : dmg;
+    if (u.entrenchedUntil && this.elapsedSec < u.entrenchedUntil) {
+      finalDmg /= 1.35;
+    }
+    u.hp -= finalDmg;
     u.lastHitTime = this.elapsedSec;
+    // Idle combat units immediately retaliate against nearby attackers
+    if (u.hp > 0 && u.state === 'idle' && defenderOwner && UNITS[u.type]?.isCombat && !UNITS[u.type]?.isFlying) {
+      const def = UNITS[u.type];
+      const canDetect = u.type === 'scout' || u.type === 'spy' || u.type === 'light_ship' || u.type === 'aircraft_carrier';
+      const threat = this.findNearestEnemyUnit(defenderOwner, u.x, u.y, Math.max(def.range + 4.5, 8.5), Boolean(def.isNaval), Boolean(def.canTargetAir), canDetect);
+      if (threat) {
+        const route = def.isNaval ? this.findNavalFiringRoute(u, threat, 0.35) : undefined;
+        if (!def.isNaval || route) {
+          u.state = 'attack';
+          u.targetId = threat.id;
+          if (route) {
+            u.targetPos = route.target;
+            u.path = route.path;
+          }
+        }
+      }
+    }
     if (u.hp <= 0) {
       if (u.type === 'caravan') {
         const attacker = this.players.get(attackerId);
@@ -2537,8 +4129,9 @@ export class GameSimulation {
           b.hp = Math.round(b.maxHp * 0.45);
           b.queue = [];
           b.garrisonIds = [];
+          b.assimilationTimer = 25;
           this.territoryDirty = true;
-          this.pushEvent({ kind: 'city_captured', x: bc.x, y: bc.y, ownerId: attackerId, text: `Captured ${b.cityName ?? 'City'}!` });
+          this.pushEvent({ kind: 'city_captured', x: bc.x, y: bc.y, ownerId: attackerId, text: `Captured ${b.cityName ?? 'City'}! Assimilating (25s)` });
           this.checkIfNoCities(oldOwner);
         }
       } else {
@@ -2581,6 +4174,26 @@ export class GameSimulation {
       ownerId: m.ownerId,
     });
     this.pushEvent({ kind: 'scorch', x: m.targetX, y: m.targetY });
+    if (isNuke) {
+      this.armageddonCount = Math.max(0, this.armageddonCount - 1);
+      this.pushEvent({
+        kind: 'floating_text',
+        x: m.targetX,
+        y: m.targetY - 1.0,
+        ownerId: m.ownerId,
+        text: `ARMAGEDDON COUNTER: ${this.armageddonCount}`,
+        color: '#ef4444',
+      });
+      if (this.armageddonCount <= 0) {
+        this.phase = 'ended';
+        this.winner = {
+          playerId: '',
+          playerName: 'Armageddon — All Nations Defeated',
+          nation: 'aurelia',
+          reason: 'armageddon',
+        };
+      }
+    }
   }
 
   private checkIfNoCities(playerId: string) {
@@ -2652,12 +4265,13 @@ export class GameSimulation {
     return false;
   }
 
-  private findNearestEnemyUnit(owner: PlayerState, x: number, y: number, maxRange: number, sourceIsNaval: boolean, canTargetAir = false): UnitState | undefined {
+  private findNearestEnemyUnit(owner: PlayerState, x: number, y: number, maxRange: number, sourceIsNaval: boolean, canTargetAir = false, canDetectStealth = false): UnitState | undefined {
     let best: UnitState | undefined;
     let bestD = maxRange;
     for (const u of this.units.values()) {
       if (u.garrisonedIn || u.ownerId === owner.id) continue;
       if (!owner.atWarWith.includes(u.ownerId)) continue;
+      if (u.stealthed && !canDetectStealth) continue;
       if (UNITS[u.type].isFlying && !canTargetAir) continue;
       if (UNITS[u.type].isNaval && !sourceIsNaval) continue;
       const d = dist(x, y, u.x, u.y);
@@ -2693,6 +4307,7 @@ export class GameSimulation {
     const sources: { ownerId: string; cx: number; cy: number; radius: number }[] = [];
     for (const b of this.buildings.values()) {
       if (!b.built) continue;
+      if (b.type === 'city' && b.assimilationTimer && b.assimilationTimer > 0) continue;
       const p = this.players.get(b.ownerId);
       if (!p || p.eliminated) continue;
       const def = BUILDINGS[b.type];
@@ -2762,10 +4377,11 @@ export class GameSimulation {
       p.popCap = 25 + p.techs.military * 25;
       p.caravanCount = 0;
       p.cityCount = 0;
+      p.cityCap = getMaxCitiesForPlayer(p.techs.civic);
       p.territoryTiles = 0;
       p.wonderOwner = false;
       p.totalTechsCount = p.techs.military + p.techs.civic + p.techs.commerce + p.techs.science;
-      p.caravanCap = 1 + p.techs.commerce + NATIONS[p.nation].extraCaravanCap;
+      p.caravanCap = 1 + p.techs.commerce + NATIONS[p.nation].extraCaravanCap + getMarketExtraCaravanCap(p.techs);
     }
 
     // Count territory tiles
@@ -2810,6 +4426,11 @@ export class GameSimulation {
       } else if (b.type === 'wonder') {
         p.wonderOwner = true;
       }
+      // Built buildings raise the population cap (City +12, Farm +1, military buildings +2, Fort +4, Wonder +6)
+      p.popCap += BUILDINGS[b.type].popBonus ?? 0;
+    }
+    for (const p of this.players.values()) {
+      p.popCap = Math.min(MAX_POP_CAP, p.popCap);
     }
 
     // Temple Taxation from territory %
@@ -2829,7 +4450,7 @@ export class GameSimulation {
     for (const u of this.units.values()) {
       const p = this.players.get(u.ownerId);
       if (!p || p.eliminated) continue;
-      p.pop += UNITS[u.type].popCost;
+      if (!u.isDecoy) p.pop += UNITS[u.type].popCost;
       if (u.type === 'caravan') {
         p.caravanCount++;
         if (u.caravan) {
@@ -2861,12 +4482,90 @@ export class GameSimulation {
     }
   }
 
-  getSnapshot(full = false): GameSnapshot {
-    const events = this.events;
-    this.events = [];
-    const roadUpdates = this.pendingRoadUpdates;
-    this.pendingRoadUpdates = [];
+  /** Compute live vision mask (MAP_WIDTH * MAP_HEIGHT) for a player and their allies. */
+  getVisibilityMask(playerId: string): Uint8Array {
+    const vis = new Uint8Array(MAP_WIDTH * MAP_HEIGHT);
+    const viewer = this.players.get(playerId);
+    if (!viewer) return vis;
+    const friendlyIds = new Set<string>([playerId, ...viewer.allies]);
 
+    for (let i = 0; i < this.territory.length && i < vis.length; i++) {
+      if (friendlyIds.has(this.territory[i])) vis[i] = 1;
+    }
+
+    const reveal = (cx: number, cy: number, radius: number) => {
+      const r2 = radius * radius;
+      const x0 = Math.max(0, Math.floor(cx - radius));
+      const x1 = Math.min(MAP_WIDTH - 1, Math.ceil(cx + radius));
+      const y0 = Math.max(0, Math.floor(cy - radius));
+      const y1 = Math.min(MAP_HEIGHT - 1, Math.ceil(cy + radius));
+      for (let y = y0; y <= y1; y++) {
+        const dy = y + 0.5 - cy;
+        for (let x = x0; x <= x1; x++) {
+          const dx = x + 0.5 - cx;
+          if (dx * dx + dy * dy <= r2) vis[y * MAP_WIDTH + x] = 1;
+        }
+      }
+    };
+
+    for (const b of this.buildings.values()) {
+      if (!friendlyIds.has(b.ownerId)) continue;
+      const bOwner = this.players.get(b.ownerId);
+      let visR = BUILDINGS[b.type]?.vision ?? 5;
+      if (b.type === 'airbase' && bOwner?.techs.special['air_radar_3']) visR += 3;
+      reveal(b.tx + b.size * 0.5, b.ty + b.size * 0.5, visR);
+    }
+
+    for (const u of this.units.values()) {
+      if (u.garrisonedIn || !friendlyIds.has(u.ownerId)) continue;
+      const uOwner = this.players.get(u.ownerId);
+      let visR = getUnitVision(u.type, uOwner?.age ?? 0);
+      if (UNITS[u.type]?.isFlying && uOwner?.techs.special['air_radar_3']) visR += 3;
+      reveal(u.x, u.y, visR);
+    }
+
+    for (const inf of this.informerReveals) {
+      if (friendlyIds.has(inf.ownerId) && this.elapsedSec < inf.expiresAt) {
+        reveal(inf.x, inf.y, inf.radius);
+      }
+    }
+
+    return vis;
+  }
+
+  /** Whether unit u is visible to viewerId under live Fog of War & stealth rules. */
+  isUnitVisibleTo(u: UnitState, viewerId: string, visMask?: Uint8Array): boolean {
+    if (this.phase === 'ended') return true;
+    const viewer = this.players.get(viewerId);
+    if (!viewer || viewer.eliminated) return true;
+    if (u.ownerId === viewerId || viewer.allies.includes(u.ownerId)) return true;
+    if (u.stealthed) return false;
+    const mask = visMask ?? this.getVisibilityMask(viewerId);
+    const tx = clamp(Math.floor(u.x), 0, MAP_WIDTH - 1);
+    const ty = clamp(Math.floor(u.y), 0, MAP_HEIGHT - 1);
+    return mask[ty * MAP_WIDTH + tx] === 1;
+  }
+
+  /** Return a shallow-filtered view of a snapshot with enemy units outside viewerId's live sight removed. */
+  filterSnapshotForPlayer(snap: GameSnapshot, viewerId: string): GameSnapshot {
+    if (this.phase === 'ended') return snap;
+    const viewer = this.players.get(viewerId);
+    if (!viewer || viewer.eliminated) return snap;
+    const mask = this.getVisibilityMask(viewerId);
+    return {
+      ...snap,
+      units: snap.units.filter((u) => this.isUnitVisibleTo(u, viewerId, mask)),
+    };
+  }
+
+  getSnapshot(full = false, options?: { preserveQueues?: boolean; viewerId?: string }): GameSnapshot {
+    const preserve = Boolean(options?.preserveQueues);
+    const events = preserve ? [] : this.events;
+    if (!preserve) this.events = [];
+    const roadUpdates = preserve ? [] : this.pendingRoadUpdates;
+    if (!preserve) this.pendingRoadUpdates = [];
+
+    const allUnits = Array.from(this.units.values()).filter((u) => !u.garrisonedIn);
     const snap: GameSnapshot = {
       tick: this.tick,
       elapsedSec: this.elapsedSec,
@@ -2877,15 +4576,24 @@ export class GameSimulation {
       wonderVictory: this.wonderVictory,
       players: Array.from(this.players.values()),
       buildings: Array.from(this.buildings.values()),
-      units: Array.from(this.units.values()).filter((u) => !u.garrisonedIn),
+      units: allUnits,
       missiles: Array.from(this.missiles.values()),
       territory: [...this.territory],
+      rareResources: this.rareResources.map((s) => ({ ...s })),
+      waterResources: this.waterResources.map((w) => ({ ...w })),
+      ancientRuins: this.ancientRuins.map((r) => ({ ...r })),
+      armageddonCount: this.armageddonCount,
       market: {
         buyPrice: { ...this.market.buyPrice },
         sellPrice: { ...this.market.sellPrice },
       },
       events,
       winner: this.winner,
+      diplomacyProposals: this.diplomacyProposals.map((p) => ({ ...p })),
+      diplomacyRelations: Array.from(this.diplomacyRelations.entries()).map(([key, score]) => {
+        const [playerA, playerB] = key.split('|');
+        return { playerA, playerB, score } as DiplomacyRelation;
+      }),
     };
 
     if (full) {
@@ -2897,6 +4605,6 @@ export class GameSimulation {
       snap.roadUpdates = roadUpdates;
     }
 
-    return snap;
+    return options?.viewerId ? this.filterSnapshotForPlayer(snap, options.viewerId) : snap;
   }
 }

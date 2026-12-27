@@ -36,22 +36,39 @@ export type BuildingType =
 export type UnitType =
   | 'citizen'
   | 'caravan'
+  | 'merchant'
   | 'scholar'
   | 'scout'
   | 'light_infantry'
   | 'heavy_infantry'
   | 'ranged'
+  | 'light_cavalry'
   | 'cavalry'
   | 'siege'
   | 'supply_wagon'
+  | 'general'
+  | 'spy'
   | 'anti_air'
   | 'fighter'
   | 'bomber'
+  | 'helicopter'
+  | 'recon_plane'
+  | 'fishing_boat'
   | 'light_ship'
   | 'warship'
   | 'bombard_ship'
   | 'submarine'
+  | 'aircraft_carrier'
   | 'transport_ship';
+
+export type UnitAbilityId =
+  | 'entrench'
+  | 'forced_march'
+  | 'ambush'
+  | 'decoy_army'
+  | 'bribe'
+  | 'informer'
+  | 'counter_intel';
 
 export type ResourceBag = Record<ResourceId, number>;
 export type PartialResourceBag = Partial<ResourceBag>;
@@ -135,8 +152,36 @@ export interface UnitState {
   attritionActive: boolean;
   supplied: boolean;
   embarked?: boolean;
+  embarkShipId?: string; // transport this land unit is walking to
   recoil: number; // 0..1 visual hint
   lastHitTime?: number;
+  autoExplore?: boolean;
+  generalBuffed?: boolean;
+  stealthed?: boolean;
+  escortTargetId?: string;
+  rearmTimer?: number;
+  /** Merchant: rare-resource site it is trading at / travelling to (tile coords). */
+  merchantSite?: Vec2;
+  merchantTimer?: number;
+  /** Fishing Boat: assigned water resource node id. */
+  waterNodeId?: string;
+  /** Submarine: elapsedSec until post-firing stealth reveal expires. */
+  revealUntil?: number;
+  /** Aircraft fuel (seconds of sortie remaining) and capacity. */
+  fuel?: number;
+  maxFuel?: number;
+  /** Fighter/Recon Patrol center & orbit angle. */
+  patrolCenter?: Vec2;
+  patrolAngle?: number;
+  /** Special unit active ability cooldowns (seconds remaining). */
+  abilityCooldowns?: Partial<Record<UnitAbilityId, number>>;
+  /** General buff expiry timestamps (elapsedSec). */
+  entrenchedUntil?: number;
+  forcedMarchUntil?: number;
+  ambushUntil?: number;
+  /** Decoy Army illusion flags. */
+  isDecoy?: boolean;
+  decoyExpiresAt?: number;
 }
 
 export interface BuildingState {
@@ -161,6 +206,8 @@ export interface BuildingState {
   rallyPoint?: Vec2;
   captureProgress?: number; // 0..1 when being captured
   capturingOwnerId?: string;
+  /** Seconds remaining after city capture before it can train units or push borders. */
+  assimilationTimer?: number;
   damageFlash?: number;
 }
 
@@ -201,6 +248,7 @@ export interface PlayerState {
   atWarWith: string[];
   ready: boolean;
   cityCount: number;
+  cityCap?: number;
   totalTechsCount: number;
   wonderOwner: boolean;
 }
@@ -229,7 +277,8 @@ export type GameEventKind =
   | 'missile_impact'
   | 'nuke_impact'
   | 'floating_text'
-  | 'scorch';
+  | 'scorch'
+  | 'diplomacy';
 
 export interface GameEvent {
   id: number;
@@ -242,7 +291,29 @@ export interface GameEvent {
   text?: string;
   color?: string;
   amount?: number;
+  targetId?: string; // secondary player involved (e.g. diplomacy recipient)
 }
+
+export type DiplomacyProposalKind = 'peace' | 'ally';
+
+/** A pending mutual treaty offer. Peace/Alliance only take effect once the target accepts. */
+export interface DiplomacyProposal {
+  id: string;
+  fromPlayerId: string;
+  toPlayerId: string;
+  kind: DiplomacyProposalKind;
+  createdAt: number; // elapsedSec
+  expiresAt: number; // elapsedSec
+}
+
+/** Symmetric trust score (-100..+100) between a pair of players (playerA < playerB). */
+export interface DiplomacyRelation {
+  playerA: string;
+  playerB: string;
+  score: number;
+}
+
+export type TributeResourceId = 'food' | 'timber' | 'wealth' | 'metal' | 'oil';
 
 export interface MissileProjectile {
   id: string;
@@ -288,7 +359,32 @@ export interface WinnerInfo {
   playerId: string;
   playerName: string;
   nation: NationId;
-  reason: 'capital' | 'territory' | 'wonder' | 'surrender';
+  reason: 'capital' | 'territory' | 'wonder' | 'surrender' | 'armageddon';
+}
+
+export type WaterResourceKind = 'fish' | 'whale' | 'oil';
+
+export interface WaterResourceNode {
+  id: string;
+  x: number;
+  y: number;
+  kind: WaterResourceKind;
+}
+
+export interface AncientRuin {
+  id: string;
+  x: number;
+  y: number;
+  claimed: boolean;
+}
+
+export type RareResourceKind = 'gems' | 'spices' | 'silk' | 'furs' | 'salt' | 'dyes';
+
+export interface RareResourceSite {
+  x: number; // tile coordinate
+  y: number;
+  kind: RareResourceKind;
+  bonus: ResourceId;
 }
 
 export interface RoadTileUpdate {
@@ -314,8 +410,14 @@ export interface GameSnapshot {
   roads?: RoadTileUpdate[];
   roadUpdates?: RoadTileUpdate[];
   market: MarketState;
+  rareResources?: RareResourceSite[];
+  waterResources?: WaterResourceNode[];
+  ancientRuins?: AncientRuin[];
+  armageddonCount?: number;
   events: GameEvent[];
   winner?: WinnerInfo;
+  diplomacyProposals?: DiplomacyProposal[];
+  diplomacyRelations?: DiplomacyRelation[];
 }
 
 // ===== Client -> Server Commands (Intent Only!) =====
@@ -347,9 +449,16 @@ export type ClientMessage =
   | { type: 'cmd_market'; action: 'buy' | 'sell'; resource: TradeResourceId; amount: number }
   | { type: 'cmd_launch_missile'; siloId: string; kind: 'cruise' | 'nuke'; x: number; y: number }
   | { type: 'cmd_air_strike'; unitIds: string[]; x: number; y: number }
+  | { type: 'cmd_patrol'; unitIds: string[]; x: number; y: number }
+  | { type: 'cmd_escort'; unitIds: string[]; targetId: string }
+  | { type: 'cmd_unit_ability'; unitId: string; ability: UnitAbilityId; targetId?: string; x?: number; y?: number }
+  | { type: 'cmd_auto_explore'; unitIds: string[]; enabled?: boolean }
   | { type: 'cmd_set_caravan_route'; unitId: string; fromCityId: string; toCityId: string }
-  | { type: 'cmd_diplomacy'; targetPlayerId: string; action: 'ally' | 'peace' | 'war' }
+  | { type: 'cmd_diplomacy'; targetPlayerId: string; action: 'ally' | 'peace' | 'war' | 'cancel_alliance' | 'withdraw' }
+  | { type: 'cmd_diplomacy_respond'; proposalId: string; accept: boolean }
+  | { type: 'cmd_send_tribute'; targetPlayerId: string; resource: TributeResourceId; amount: number }
   | { type: 'cmd_delete'; entityIds: string[] }
+  | { type: 'cmd_cancel_queue'; buildingId: string; index: number }
   | { type: 'cmd_surrender' }
   | { type: 'ping'; ts: number };
 

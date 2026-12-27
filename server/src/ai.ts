@@ -165,23 +165,36 @@ export function runBotAI(sim: GameSimulation) {
     }
     const dock = myBuildings.find((b) => b.type === 'dock' && b.built);
     if (dock && dock.queue.length === 0 && player.pop < player.popCap - 2) {
-      if (countU('warship') < 3) {
+      if (countU('fishing_boat') < 1) {
+        sim.handleCommand(player.id, { type: 'cmd_train', buildingId: dock.id, unitType: 'fishing_boat' });
+      } else if (countU('light_ship') < 2) {
+        sim.handleCommand(player.id, { type: 'cmd_train', buildingId: dock.id, unitType: 'light_ship' });
+      } else if (countU('warship') < 3) {
         sim.handleCommand(player.id, { type: 'cmd_train', buildingId: dock.id, unitType: 'warship' });
       } else if (countU('transport_ship') < 1) {
         sim.handleCommand(player.id, { type: 'cmd_train', buildingId: dock.id, unitType: 'transport_ship' });
       }
     }
-    // Patrol idle naval ships across water tiles so oceans visibly come alive with fleets
-    const idleShips = myUnits.filter((u) => UNITS[u.type].isNaval && u.state === 'idle' && !u.garrisonedIn);
-    for (const ship of idleShips) {
-      const patrolTarget = findWaterPatrolTile(sim, ship.x, ship.y);
-      if (patrolTarget) {
-        sim.handleCommand(player.id, {
-          type: ship.type === 'warship' ? 'cmd_attack_move' : 'cmd_move',
-          unitIds: [ship.id],
-          x: patrolTarget.x,
-          y: patrolTarget.y,
-        });
+    // Naval fleet combat & active sea patrol
+    const idleCombatShips = myUnits.filter((u) => UNITS[u.type].isNaval && UNITS[u.type].isCombat && u.state === 'idle' && !u.garrisonedIn);
+    if (idleCombatShips.length > 0) {
+      const enemyShip = Array.from(sim.units.values()).find(
+        (eu) => eu.ownerId !== player.id && player.atWarWith.includes(eu.ownerId) && UNITS[eu.type].isNaval && !eu.stealthed,
+      );
+      const enemyDock = !enemyShip
+        ? Array.from(sim.buildings.values()).find((eb) => eb.ownerId !== player.id && player.atWarWith.includes(eb.ownerId) && eb.type === 'dock')
+        : undefined;
+      for (const ship of idleCombatShips) {
+        if (enemyShip) {
+          sim.handleCommand(player.id, { type: 'cmd_attack', unitIds: [ship.id], targetId: enemyShip.id });
+        } else if (enemyDock) {
+          sim.handleCommand(player.id, { type: 'cmd_attack', unitIds: [ship.id], targetId: enemyDock.id });
+        } else {
+          const patrolTarget = findWaterPatrolTile(sim, ship.x, ship.y);
+          if (patrolTarget) {
+            sim.handleCommand(player.id, { type: 'cmd_attack_move', unitIds: [ship.id], x: patrolTarget.x, y: patrolTarget.y });
+          }
+        }
       }
     }
     const unfinishedDock = myBuildings.find((b) => b.type === 'dock' && !b.built);
@@ -197,19 +210,42 @@ export function runBotAI(sim: GameSimulation) {
       }
     }
 
-    // 8. Attack wave when army reaches threshold
-    const army = myUnits.filter((u) => UNITS[u.type].isCombat && u.type !== 'scout' && !u.garrisonedIn);
-    if (army.length >= 6) {
+    // 8a. Base Defense: immediately rally land combat units against enemies threatening any friendly city
+    const landArmy = myUnits.filter((u) => UNITS[u.type].isCombat && !UNITS[u.type].isNaval && u.type !== 'scout' && !u.garrisonedIn);
+    let baseThreat: { id: string; x: number; y: number } | undefined;
+    for (const c of myCities) {
+      const cx = c.tx + c.size * 0.5;
+      const cy = c.ty + c.size * 0.5;
+      const threat = Array.from(sim.units.values()).find(
+        (eu) => eu.ownerId !== player.id && player.atWarWith.includes(eu.ownerId) && !eu.garrisonedIn && !eu.stealthed && !UNITS[eu.type].isNaval && Math.hypot(eu.x - cx, eu.y - cy) <= 13,
+      );
+      if (threat) {
+        baseThreat = threat;
+        break;
+      }
+    }
+    if (baseThreat && landArmy.length > 0) {
+      const defenders = landArmy.filter((u) => u.state === 'idle' || (u.state === 'move' && Math.hypot(u.x - baseThreat!.x, u.y - baseThreat!.y) <= 22));
+      if (defenders.length > 0) {
+        sim.handleCommand(player.id, {
+          type: 'cmd_attack',
+          unitIds: defenders.map((u) => u.id),
+          targetId: baseThreat.id,
+        });
+      }
+    } else if (landArmy.length >= 5) {
+      // 8b. Attack wave using attack-move so AI armies actively fight enemies along the route
       const enemyCity = Array.from(sim.buildings.values()).find(
         (b) => b.ownerId !== player.id && player.atWarWith.includes(b.ownerId) && b.type === 'city',
       );
       if (enemyCity) {
-        const idleArmy = army.filter((u) => u.state === 'idle');
+        const idleArmy = landArmy.filter((u) => u.state === 'idle');
         if (idleArmy.length >= 4) {
           sim.handleCommand(player.id, {
-            type: 'cmd_attack',
+            type: 'cmd_attack_move',
             unitIds: idleArmy.map((u) => u.id),
-            targetId: enemyCity.id,
+            x: enemyCity.tx + enemyCity.size * 0.5,
+            y: enemyCity.ty + enemyCity.size * 0.5,
           });
         }
       }

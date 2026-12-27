@@ -1,5 +1,6 @@
 import {
   AGES,
+  DEV_FREE_CREATION,
   DEV_FREE_FAST_UPGRADES,
   FUTURE_TECH_COST,
   LIBRARY_TRACKS,
@@ -30,7 +31,7 @@ export function TechPopover({ me, snapshot, send, onClose }: TechPopoverProps) {
   const ageCost = me.age < 7 ? getScaledAgeCost(nextAgeIdx, maxRivalAge) : {};
   const isCatchUp = me.age < 7 && maxRivalAge - me.age >= 2;
   const canAdvance =
-    hasLib && !me.advancingAge && me.age < 7 && (DEV_FREE_FAST_UPGRADES || (me.totalTechsCount >= nextAge.techReq && canAfford(me.resources, ageCost)));
+    hasLib && !me.advancingAge && me.age < 7 && (DEV_FREE_FAST_UPGRADES || (me.totalTechsCount >= nextAge.techReq && (DEV_FREE_CREATION || canAfford(me.resources, ageCost))));
 
   const tracks: Exclude<LibraryTrack, 'age'>[] = ['military', 'civic', 'commerce', 'science'];
 
@@ -118,7 +119,7 @@ export function TechPopover({ me, snapshot, send, onClose }: TechPopoverProps) {
             </button>
           ) : (
             <button
-              disabled={!lib || (!DEV_FREE_FAST_UPGRADES && !canAfford(me.resources, FUTURE_TECH_COST))}
+              disabled={!lib || (!DEV_FREE_FAST_UPGRADES && !DEV_FREE_CREATION && !canAfford(me.resources, FUTURE_TECH_COST))}
               onClick={() => {
                 if (lib) send({ type: 'cmd_research_special', buildingId: lib.id, techId: 'future_tech' });
               }}
@@ -137,7 +138,7 @@ export function TechPopover({ me, snapshot, send, onClose }: TechPopoverProps) {
             const maxed = lvl >= def.levels.length;
             const next = maxed ? null : def.levels[lvl];
             const queued = lib?.queue.find((q) => q.kind === 'tech' && q.targetId.startsWith(tr + ':'));
-            const affordable = next ? (DEV_FREE_FAST_UPGRADES || canAfford(me.resources, next.cost)) : false;
+            const affordable = next ? (DEV_FREE_FAST_UPGRADES || DEV_FREE_CREATION || canAfford(me.resources, next.cost)) : false;
 
             return (
               <div key={tr} className="bg-stone-900/75 border border-stone-700/70 rounded-xl p-3 flex flex-col justify-between gap-2">

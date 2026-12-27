@@ -1,4 +1,4 @@
-import { AGES, DEV_FREE_FAST_UPGRADES, MAP_HEIGHT, MAP_WIDTH, NATIONS, TILE_PX, BUILDINGS, UNITS, canAfford } from '../../../shared/gameData';
+import { AGES, DEV_FREE_CREATION, DEV_FREE_FAST_UPGRADES, MAP_HEIGHT, MAP_WIDTH, NATIONS, RARE_RESOURCE_INFO, TILE_PX, BUILDINGS, UNITS, canAfford, getUnitVision } from '../../../shared/gameData';
 import type {
   BuildingState,
   BuildingType,
@@ -105,6 +105,7 @@ export class GameRenderer {
   private roadCtx: CanvasRenderingContext2D | null = null;
   private roadSet = new Set<string>();
   private fogExplored: Uint8Array | null = null;
+  private fogVisible: Uint8Array | null = null;
   private fogCanvas: HTMLCanvasElement | null = null;
   private fogCtx: CanvasRenderingContext2D | null = null;
 
@@ -135,12 +136,14 @@ export class GameRenderer {
   public boxSelect: { x0: number; y0: number; x1: number; y1: number } | null = null;
   public holdRing: { x: number; y: number; progress: number } | null = null;
   public buildMode: { type: BuildingType; hoverTx: number; hoverTy: number; issue?: string | null; hint?: string | null; labelWidth?: number } | null = null;
-  public targetMode: { kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'attack_move' | 'move'; hoverX: number; hoverY: number } | null = null;
+  public targetMode: { kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'patrol' | 'attack_move' | 'move'; hoverX: number; hoverY: number } | null = null;
 
   private shakeMag = 0;
   private whiteoutAlpha = 0;
   private ageGlowAlpha = 0;
   private ageGlowColor = '#fbbf24';
+  private upgradeWaves: { x: number; y: number; maxR: number; life: number; maxLife: number; color: string }[] = [];
+  private static readonly ROMAN_AGES = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
   private rafId = 0;
   private lastFrameTs = 0;
   private fpsSamples: number[] = [];
@@ -179,6 +182,7 @@ export class GameRenderer {
     this.roadCtx = this.roadCanvas.getContext('2d');
     this.roadSet.clear();
     this.fogExplored = new Uint8Array(map.width * map.height);
+    this.fogVisible = new Uint8Array(map.width * map.height);
     this.fogCanvas = document.createElement('canvas');
     this.fogCanvas.width = map.width;
     this.fogCanvas.height = map.height;
@@ -402,7 +406,7 @@ export class GameRenderer {
     const nation = NATIONS[player.nation];
     if ((type === 'library' || type === 'university') && cost.timber) cost.timber = Math.round(cost.timber * nation.libUniTimberMult);
     if (type === 'farm' && cost.timber) cost.timber = Math.round(cost.timber * nation.farmTimberMult);
-    if (!DEV_FREE_FAST_UPGRADES && !canAfford(player.resources, cost)) return 'Not enough resources';
+    if (!DEV_FREE_FAST_UPGRADES && !DEV_FREE_CREATION && !canAfford(player.resources, cost)) return 'Not enough resources';
     return null;
   }
 
@@ -491,13 +495,41 @@ export class GameRenderer {
     }
   }
 
+  getMyPlayerId(): string | null {
+    return this.myPlayerId;
+  }
+
+  isTileVisible(tx: number, ty: number): boolean {
+    if (!this.fogVisible || !this.mapData) return true;
+    const mapW = this.mapData.width || MAP_WIDTH;
+    const mapH = this.mapData.height || MAP_HEIGHT;
+    const x = Math.max(0, Math.min(mapW - 1, Math.floor(tx)));
+    const y = Math.max(0, Math.min(mapH - 1, Math.floor(ty)));
+    return this.fogVisible[y * mapW + x] === 1;
+  }
+
+  isTileExplored(tx: number, ty: number): boolean {
+    if (!this.fogExplored || !this.mapData) return true;
+    const mapW = this.mapData.width || MAP_WIDTH;
+    const mapH = this.mapData.height || MAP_HEIGHT;
+    const x = Math.max(0, Math.min(mapW - 1, Math.floor(tx)));
+    const y = Math.max(0, Math.min(mapH - 1, Math.floor(ty)));
+    return this.fogExplored[y * mapW + x] === 1;
+  }
+
   private updateFogOfWar(snap: GameSnapshot) {
     const fogExplored = this.fogExplored;
     if (!this.mapData || !this.fogCtx || !fogExplored || !this.myPlayerId) return;
-    const mapW = this.mapData.width;
-    const mapH = this.mapData.height;
-    const visible = new Uint8Array(mapW * mapH);
+    const mapW = this.mapData.width || MAP_WIDTH;
+    const mapH = this.mapData.height || MAP_HEIGHT;
+    if (!this.fogVisible || this.fogVisible.length !== mapW * mapH) {
+      this.fogVisible = new Uint8Array(mapW * mapH);
+    }
+    const visible = this.fogVisible;
+    visible.fill(0);
     const pid = this.myPlayerId;
+    const me = snap.players.find((p) => p.id === pid);
+    const friendlyIds = new Set<string>([pid, ...(me?.allies ?? [])]);
 
     const revealCircle = (cx: number, cy: number, radius: number) => {
       const r2 = radius * radius;
@@ -518,25 +550,26 @@ export class GameRenderer {
       }
     };
 
-    // Owned territory is always visible
+    // Owned & allied territory is always visible
     for (let i = 0; i < snap.territory.length && i < visible.length; i++) {
-      if (snap.territory[i] === pid) {
+      if (friendlyIds.has(snap.territory[i])) {
         visible[i] = 1;
         fogExplored[i] = 1;
       }
     }
 
-    // Owned buildings grant vision
+    // Owned & allied buildings grant vision
     for (const b of snap.buildings) {
-      if (b.ownerId !== pid) continue;
+      if (!friendlyIds.has(b.ownerId)) continue;
       const v = BUILDINGS[b.type]?.vision ?? 5;
       revealCircle(b.tx + b.size * 0.5, b.ty + b.size * 0.5, v);
     }
 
-    // Owned units grant vision
+    // Owned & allied units grant vision (Scout LOS scales with age)
     for (const u of snap.units) {
-      if (u.ownerId !== pid) continue;
-      const v = UNITS[u.type]?.vision ?? 4;
+      if (!friendlyIds.has(u.ownerId)) continue;
+      const uAge = snap.players.find((p) => p.id === u.ownerId)?.age ?? 0;
+      const v = getUnitVision(u.type, uAge);
       revealCircle(u.x, u.y, v);
     }
 
@@ -596,8 +629,8 @@ export class GameRenderer {
     ctx.beginPath();
     ctx.arc(cx, cy, 8, 0, Math.PI * 2);
     ctx.fill();
-    // Connect nicely to neighboring road tiles
-    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    // Connect nicely to neighboring road tiles (cardinal + diagonal)
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
     ctx.strokeStyle = 'rgba(182, 152, 108, 0.78)';
     ctx.lineWidth = 11;
     ctx.lineCap = 'round';
@@ -692,6 +725,9 @@ export class GameRenderer {
       case 'tech_complete':
         if (ev.ownerId === this.myPlayerId && ev.text) {
           this.spawnText(px, py - 24, `★ ${ev.text}`, '#38bdf8');
+          if (this.upgradeWaves.length < 8) {
+            this.upgradeWaves.push({ x: px, y: py, maxR: 165, life: 1.0, maxLife: 1.0, color: '#38bdf8' });
+          }
         }
         break;
       case 'age_up':
@@ -699,6 +735,20 @@ export class GameRenderer {
           this.ageGlowAlpha = 0.6;
           this.ageGlowColor = ev.color ?? '#fbbf24';
           this.spawnText(px, py - 32, ev.text ?? 'New Age!', '#fde047');
+          if (this.snapshot) {
+            for (const b of this.snapshot.buildings) {
+              if (b.ownerId === this.myPlayerId && b.type === 'city' && this.upgradeWaves.length < 8) {
+                this.upgradeWaves.push({
+                  x: (b.tx + b.size * 0.5) * TILE_PX,
+                  y: (b.ty + b.size * 0.5) * TILE_PX,
+                  maxR: 260,
+                  life: 1.4,
+                  maxLife: 1.4,
+                  color: ev.color ?? '#fde047',
+                });
+              }
+            }
+          }
         }
         this.spawnParticle(px, py, 0, 0, 1.3, 18, ev.color ?? '#fde047', true);
         break;
@@ -867,6 +917,10 @@ export class GameRenderer {
     if (this.shakeMag > 0) this.shakeMag = Math.max(0, this.shakeMag - dt * 16);
     if (this.whiteoutAlpha > 0) this.whiteoutAlpha = Math.max(0, this.whiteoutAlpha - dt * 1.1);
     if (this.ageGlowAlpha > 0) this.ageGlowAlpha = Math.max(0, this.ageGlowAlpha - dt * 0.45);
+    for (let i = this.upgradeWaves.length - 1; i >= 0; i--) {
+      this.upgradeWaves[i].life -= dt;
+      if (this.upgradeWaves[i].life <= 0) this.upgradeWaves.splice(i, 1);
+    }
   }
 
   private render(timeSec: number) {
@@ -980,6 +1034,241 @@ export class GameRenderer {
       }
       ctx.setLineDash([]);
 
+      // Rare Resource sites (gleaming gem/resource markers for Merchants)
+      if (snap.rareResources && snap.rareResources.length > 0) {
+        const claimedSites = new Set<string>();
+        for (const u of snap.units) {
+          if (u.type === 'merchant' && u.merchantSite) {
+            claimedSites.add(u.merchantSite.x + ',' + u.merchantSite.y);
+          }
+        }
+        const pulse = 0.5 + 0.5 * Math.sin(timeSec * 3.0);
+        for (const site of snap.rareResources) {
+          if (site.x < minX - 1 || site.x > maxX + 1 || site.y < minY - 1 || site.y > maxY + 1) continue;
+          const info = RARE_RESOURCE_INFO[site.kind];
+          if (!info) continue;
+          const cx = (site.x + 0.5) * TILE_PX;
+          const cy = (site.y + 0.5) * TILE_PX;
+          const claimed = claimedSites.has(site.x + ',' + site.y);
+
+          // Soft pulsing halo
+          ctx.save();
+          ctx.globalAlpha = 0.22 + pulse * 0.14;
+          ctx.fillStyle = info.color;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 13 + pulse * 3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+
+          // Claimed golden ring + Rise of Nations oasis trading stall when a Merchant is working this site
+          if (claimed) {
+            ctx.strokeStyle = '#fde047';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Lightweight bazaar trading tent / oasis shop beside the rare resource
+            const stallSprite = gameAssets.getResource('merchant_oasis_stall');
+            if (stallSprite) {
+              // Manifest sprite (merchant_oasis_stall.webp); the striped bazaar tent below is the fallback.
+              const stallImg = stallSprite.image;
+              const stallW = 32 * stallSprite.scale;
+              const stallH = stallW * (stallImg.naturalHeight > 0 ? stallImg.naturalHeight / stallImg.naturalWidth : 0.78);
+              ctx.drawImage(stallImg, cx + 18 - stallW * 0.5, cy + 8 - stallH, stallW, stallH);
+            } else {
+            const sx = cx + 16;
+            const sy = cy - 4;
+            ctx.save();
+            ctx.translate(sx, sy);
+            // Woven rug & shadow base
+            ctx.fillStyle = 'rgba(120, 53, 15, 0.72)';
+            ctx.fillRect(-10, 2, 20, 8);
+            // Wooden stall posts & counter
+            ctx.fillStyle = '#78350f';
+            ctx.fillRect(-9, -4, 2, 11);
+            ctx.fillRect(7, -4, 2, 11);
+            ctx.fillStyle = '#92400e';
+            ctx.fillRect(-8, 1, 16, 5);
+            // Striped red & cream bazaar awning
+            ctx.fillStyle = '#dc2626';
+            ctx.beginPath();
+            ctx.moveTo(-11, -3);
+            ctx.lineTo(0, -11);
+            ctx.lineTo(11, -3);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = '#fef3c7';
+            ctx.beginPath();
+            ctx.moveTo(-5, -3);
+            ctx.lineTo(0, -11);
+            ctx.lineTo(5, -3);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = '#451a03';
+            ctx.lineWidth = 1.1;
+            ctx.stroke();
+            // Warm glowing trading lantern & spice/goods crate
+            ctx.fillStyle = '#fde047';
+            ctx.beginPath();
+            ctx.arc(0, -1, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = info.color;
+            ctx.fillRect(-5, 2, 4, 3);
+            ctx.fillRect(1, 2, 4, 3);
+            ctx.restore();
+            }
+          }
+
+          // Distinct themed Rise of Nations Rare Resource icon per kind
+          // Manifest sprite (rare_<kind>.webp) when loaded; otherwise the procedural canvas icon below.
+          const rareSprite = gameAssets.getResource('rare_' + site.kind);
+          if (rareSprite) {
+            const rareImg = rareSprite.image;
+            const rareW = 30 * rareSprite.scale;
+            const rareH = rareW * (rareImg.naturalHeight > 0 ? rareImg.naturalHeight / rareImg.naturalWidth : 0.76);
+            ctx.drawImage(rareImg, cx - rareW * 0.5, cy + 9 - rareH, rareW, rareH);
+          } else {
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 1.6;
+          if (site.kind === 'spices') {
+            ctx.fillStyle = '#b45309';
+            ctx.beginPath(); ctx.ellipse(-4, 2, 5.5, 6.5, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#d97706';
+            ctx.beginPath(); ctx.ellipse(4.5, 3, 5, 5.8, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#facc15';
+            ctx.beginPath(); ctx.arc(-4, -3, 3.5, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#ef4444';
+            ctx.beginPath(); ctx.arc(4.5, -1.5, 3, 0, Math.PI * 2); ctx.fill();
+          } else if (site.kind === 'dyes') {
+            ctx.fillStyle = '#78350f';
+            ctx.beginPath(); ctx.ellipse(-4.5, 3, 5.2, 3.8, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            ctx.beginPath(); ctx.ellipse(4.5, 3, 5.2, 3.8, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#d946ef';
+            ctx.beginPath(); ctx.ellipse(-4.5, 1.5, 4, 2.5, 0, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#38bdf8';
+            ctx.beginPath(); ctx.ellipse(4.5, 1.5, 4, 2.5, 0, 0, Math.PI * 2); ctx.fill();
+          } else if (site.kind === 'silk') {
+            ctx.fillStyle = '#e11d48';
+            ctx.fillRect(-9, -4, 18, 6); ctx.strokeRect(-9, -4, 18, 6);
+            ctx.fillStyle = '#fb7185';
+            ctx.fillRect(-7, 1, 16, 5.5); ctx.strokeRect(-7, 1, 16, 5.5);
+            ctx.fillStyle = '#fde047';
+            ctx.fillRect(-2, -4, 3.5, 10.5);
+          } else if (site.kind === 'furs') {
+            ctx.fillStyle = '#92400e';
+            ctx.beginPath(); ctx.ellipse(0, 1, 9, 6.5, -0.2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#d97706';
+            ctx.beginPath(); ctx.ellipse(0, -1, 6.5, 4.2, -0.2, 0, Math.PI * 2); ctx.fill();
+            ctx.strokeStyle = '#fef3c7'; ctx.lineWidth = 1.4;
+            ctx.beginPath(); ctx.moveTo(-3, -5); ctx.lineTo(3, 6); ctx.stroke();
+          } else if (site.kind === 'salt') {
+            ctx.fillStyle = '#f8fafc';
+            ctx.fillRect(-8, -1, 8, 7); ctx.strokeRect(-8, -1, 8, 7);
+            ctx.fillStyle = '#e2e8f0';
+            ctx.fillRect(0, -1, 8, 7); ctx.strokeRect(0, -1, 8, 7);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(-4, -7, 8, 6.5); ctx.strokeRect(-4, -7, 8, 6.5);
+          } else {
+            ctx.fillStyle = info.color;
+            ctx.beginPath();
+            ctx.moveTo(0, -10); ctx.lineTo(9, 0); ctx.lineTo(0, 10); ctx.lineTo(-9, 0); ctx.closePath();
+            ctx.fill(); ctx.stroke();
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+            ctx.beginPath();
+            ctx.moveTo(0, -6.5); ctx.lineTo(4.5, -1); ctx.lineTo(0, 1.5); ctx.lineTo(-4.5, -1); ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+          }
+
+          // Compact label when zoomed in or claimed
+          if (claimed || this.camera.zoom >= 0.72) {
+            ctx.save();
+            ctx.font = 'bold 9px sans-serif';
+            ctx.textAlign = 'center';
+            const label = info.name;
+            const lw = ctx.measureText(label).width + 8;
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+            ctx.fillRect(cx - lw * 0.5, cy + 12, lw, 12);
+            ctx.fillStyle = info.color;
+            ctx.fillText(label, cx, cy + 21);
+            ctx.restore();
+          }
+        }
+      }
+
+      // 5b. Ocean Fish, Whale & Offshore Oil sites (lightweight canvas icons)
+      if (snap.waterResources && snap.waterResources.length > 0) {
+        const wPulse = Math.sin(timeSec * 2.6);
+        for (const wn of snap.waterResources) {
+          if (wn.x < minX - 1 || wn.x > maxX + 1 || wn.y < minY - 1 || wn.y > maxY + 1) continue;
+          const cx = (wn.x + 0.5) * TILE_PX;
+          const cy = (wn.y + 0.5) * TILE_PX;
+          ctx.save();
+          ctx.translate(cx, cy);
+          if (wn.kind === 'fish') {
+            ctx.strokeStyle = 'rgba(186, 230, 253, 0.55)';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath(); ctx.ellipse(0, 0, 13 + wPulse * 1.5, 8 + wPulse, 0, 0, Math.PI * 2); ctx.stroke();
+            ctx.fillStyle = '#e0f2fe';
+            for (const [fx, fy] of [[-5, -2], [3, -3], [0, 3]]) {
+              ctx.beginPath(); ctx.ellipse(fx, fy, 4, 1.8, 0.3, 0, Math.PI * 2); ctx.fill();
+            }
+          } else if (wn.kind === 'whale') {
+            ctx.strokeStyle = 'rgba(125, 211, 252, 0.65)';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath(); ctx.ellipse(0, 2, 16 + wPulse * 2, 10 + wPulse, 0, 0, Math.PI * 2); ctx.stroke();
+            ctx.fillStyle = '#1e3a8a';
+            ctx.strokeStyle = '#93c5fd';
+            ctx.lineWidth = 1.1;
+            ctx.beginPath(); ctx.ellipse(-1, 2, 10, 5, -0.15, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(8, 1); ctx.lineTo(14, -5); ctx.lineTo(13, 3); ctx.closePath(); ctx.fill();
+            ctx.strokeStyle = 'rgba(224, 242, 254, 0.85)';
+            ctx.beginPath(); ctx.moveTo(-4, -3); ctx.quadraticCurveTo(-8, -11, -11, -8); ctx.moveTo(-4, -3); ctx.quadraticCurveTo(-1, -11, 2, -8); ctx.stroke();
+          } else {
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.62)';
+            ctx.beginPath(); ctx.ellipse(0, 4, 15, 9, 0.2, 0, Math.PI * 2); ctx.fill();
+            ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)';
+            ctx.lineWidth = 1.3;
+            ctx.stroke();
+            ctx.fillStyle = '#475569';
+            ctx.strokeStyle = '#cbd5e1';
+            ctx.fillRect(-8, -2, 16, 7); ctx.strokeRect(-8, -2, 16, 7);
+            ctx.strokeStyle = '#f59e0b';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath(); ctx.moveTo(-4, -2); ctx.lineTo(0, -13); ctx.lineTo(4, -2); ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+
+      // 5c. Ancient Ruins (weathered stone columns with golden shimmer when unclaimed)
+      if (snap.ancientRuins && snap.ancientRuins.length > 0) {
+        const rPulse = 0.5 + 0.5 * Math.sin(timeSec * 3.2);
+        for (const ruin of snap.ancientRuins) {
+          if (ruin.claimed) continue;
+          if (ruin.x < minX - 1 || ruin.x > maxX + 1 || ruin.y < minY - 1 || ruin.y > maxY + 1) continue;
+          const cx = (ruin.x + 0.5) * TILE_PX;
+          const cy = (ruin.y + 0.5) * TILE_PX;
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.fillStyle = 'rgba(253, 224, 71, ' + (0.16 + rPulse * 0.14).toFixed(2) + ')';
+          ctx.beginPath(); ctx.arc(0, 0, 15 + rPulse * 2, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#d6d3d1';
+          ctx.strokeStyle = '#44403c';
+          ctx.lineWidth = 1.4;
+          ctx.fillRect(-10, -4, 4.5, 11); ctx.strokeRect(-10, -4, 4.5, 11);
+          ctx.fillRect(-2.2, -8, 4.5, 15); ctx.strokeRect(-2.2, -8, 4.5, 15);
+          ctx.fillRect(5.5, -2, 4.5, 9); ctx.strokeRect(5.5, -2, 4.5, 9);
+          ctx.fillStyle = '#a8a29e';
+          ctx.fillRect(-11, -9, 14, 3.5); ctx.strokeRect(-11, -9, 14, 3.5);
+          ctx.restore();
+        }
+      }
+
       // Selected caravan route highlight.
       for (const uid of this.selectedUnitIds) {
         const iu = this.interpUnits.get(uid);
@@ -1022,6 +1311,16 @@ export class GameRenderer {
       }
       this.sceneItems.sort(compareSceneItems);
 
+      // Single O(units) pre-pass for economy worker counts (replaces O(buildings * units) nested scan for M1 8GB perf)
+      const econWorkerCounts = new Map<string, number>();
+      for (const iuCheck of this.interpUnits.values()) {
+        const su = iuCheck.state;
+        if (su.type !== 'citizen' || su.state !== 'gather') continue;
+        if (su.targetId) {
+          econWorkerCounts.set(su.targetId, (econWorkerCounts.get(su.targetId) ?? 0) + 1);
+        }
+      }
+
       for (let i = 0; i < this.sceneItems.length; i++) {
         const item = this.sceneItems[i];
         if (item.kind === 'terrain') {
@@ -1045,10 +1344,47 @@ export class GameRenderer {
             ctx.strokeRect(px - 2, py - 2, pw + 4, ph + 4);
           }
           drawBuildingSilhouette(ctx, b, player.age, player.color, px, py, pw, ph, timeSec, gameAssets);
+          // Lightweight active work-site props for Lumber Mills / Woodcutters, Mines & Farms
+          if (b.built && (b.type === 'woodcutter' || b.type === 'lumber_mill' || b.type === 'mine' || b.type === 'farm')) {
+            ctx.save();
+            const propX = px + pw - 9;
+            const propY = py + ph - 7;
+            if (b.type === 'woodcutter' || b.type === 'lumber_mill') {
+              // Stacked timber logs & lumber crates
+              ctx.fillStyle = '#78350f';
+              ctx.strokeStyle = '#291507';
+              ctx.lineWidth = 0.9;
+              for (const [lx, ly] of [[-5, 1], [-1, 1], [3, 1], [-3, -2.5], [1, -2.5]]) {
+                ctx.fillRect(propX + lx - 3, propY + ly - 1.5, 6, 3);
+                ctx.strokeRect(propX + lx - 3, propY + ly - 1.5, 6, 3);
+              }
+            } else if (b.type === 'mine') {
+              // Mini ore cart & metallic ore heap
+              ctx.fillStyle = '#475569';
+              ctx.strokeStyle = '#0f172a';
+              ctx.lineWidth = 1;
+              ctx.fillRect(propX - 7, propY - 3, 11, 6);
+              ctx.strokeRect(propX - 7, propY - 3, 11, 6);
+              ctx.fillStyle = '#cbd5e1';
+              ctx.beginPath();
+              ctx.arc(propX - 2, propY - 3, 3.5, Math.PI, 0);
+              ctx.fill();
+            } else if (b.type === 'farm') {
+              // Golden hay bales & grain sacks
+              ctx.fillStyle = '#eab308';
+              ctx.strokeStyle = '#713f12';
+              ctx.lineWidth = 0.9;
+              ctx.fillRect(propX - 7, propY - 2, 6, 4.5);
+              ctx.strokeRect(propX - 7, propY - 2, 6, 4.5);
+              ctx.fillStyle = '#facc15';
+              ctx.fillRect(propX - 1, propY - 3, 5.5, 5);
+              ctx.strokeRect(propX - 1, propY - 3, 5.5, 5);
+            }
+            ctx.restore();
+          }
           // Lightweight Age/Era tier badge (Roman numeral I..VIII) so buildings clearly show upgrade level
           if (b.built) {
-            const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
-            const ageLabel = ROMAN[player.age] ?? String(player.age + 1);
+            const ageLabel = GameRenderer.ROMAN_AGES[player.age] ?? String(player.age + 1);
             const badgeColor = AGES[player.age]?.accentColor ?? player.color;
             const bx = px + pw - 16;
             const by = py + 2;
@@ -1101,6 +1437,18 @@ export class GameRenderer {
             ctx.strokeRect(lx, py + ph - 2, tw, 17);
             ctx.fillStyle = b.isCapital ? '#fde047' : '#f5f0e6';
             ctx.fillText(label, px + pw * 0.5 + 3, py + ph + 10);
+
+            if (b.assimilationTimer && b.assimilationTimer > 0) {
+              const pct = Math.max(0, Math.min(1, 1 - b.assimilationTimer / 25));
+              const abw = pw - 4;
+              ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+              ctx.fillRect(px + 2, py - 14, abw, 11);
+              ctx.fillStyle = '#f59e0b';
+              ctx.fillRect(px + 3, py - 13, (abw - 2) * pct, 9);
+              ctx.fillStyle = '#ffffff';
+              ctx.font = 'bold 8px sans-serif';
+              ctx.fillText('Assimilating ' + Math.ceil(b.assimilationTimer) + 's', px + pw * 0.5, py - 6);
+            }
           }
           if (!b.built || b.hp < b.maxHp || b.id === this.selectedBuildingId) {
             const bw = pw - 10;
@@ -1117,25 +1465,19 @@ export class GameRenderer {
             }
           }
           if (b.built && (b.type === 'farm' || b.type === 'woodcutter' || b.type === 'mine' || b.type === 'oil_well')) {
-            const bcx = b.tx + b.size * 0.5;
-            const bcy = b.ty + b.size * 0.5;
-            let workers = 0;
-            for (const iuCheck of this.interpUnits.values()) {
-              const su = iuCheck.state;
-              if (su.ownerId === b.ownerId && su.type === 'citizen' && su.state === 'gather' && Math.hypot(iuCheck.x - bcx, iuCheck.y - bcy) <= 1.85) {
-                workers++;
-              }
-            }
-            if (workers > 0) {
+            const maxW = (b.type === 'woodcutter' || b.type === 'mine') ? 5 : 1;
+            const workers = econWorkerCounts.get(b.id) ?? 0;
+            if (workers > 0 || b.ownerId === this.myPlayerId) {
+              const full = workers >= maxW;
               ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
-              ctx.fillRect(px + 2, py + 2, 24, 13);
-              ctx.strokeStyle = '#fbbf24';
+              ctx.fillRect(px + 2, py + 2, 32, 13);
+              ctx.strokeStyle = full ? '#4ade80' : '#fbbf24';
               ctx.lineWidth = 1;
-              ctx.strokeRect(px + 2, py + 2, 24, 13);
-              ctx.fillStyle = '#fef3c7';
-              ctx.font = 'bold 9px sans-serif';
+              ctx.strokeRect(px + 2, py + 2, 32, 13);
+              ctx.fillStyle = full ? '#bbf7d0' : '#fef3c7';
+              ctx.font = 'bold 8.5px sans-serif';
               ctx.textAlign = 'center';
-              ctx.fillText(`👷${workers}`, px + 14, py + 11.5);
+              ctx.fillText(`👷${workers}/${maxW}`, px + 18, py + 11.5);
             }
           }
           if (b.built && b.queue.length > 0) {
@@ -1152,7 +1494,10 @@ export class GameRenderer {
         }
 
         const iu = item.unit!;
-        if (iu.state.type === 'fighter' || iu.state.type === 'bomber') continue;
+        if (UNITS[iu.state.type]?.isFlying) continue;
+        const mePlayer = this.myPlayerId ? this.playerById.get(this.myPlayerId) : undefined;
+        const isFriendlyUnit = iu.state.ownerId === this.myPlayerId || Boolean(mePlayer?.allies.includes(iu.state.ownerId));
+        if (!isFriendlyUnit && (iu.state.stealthed || !this.isTileVisible(iu.x, iu.y))) continue;
         if (iu.x < minX - 1 || iu.x > maxX + 1 || iu.y < minY - 1 || iu.y > maxY + 1) continue;
         const player = this.playerById.get(iu.state.ownerId);
         if (!player) continue;
@@ -1202,19 +1547,104 @@ export class GameRenderer {
           ux, uy,
           timeSec, this.selectedUnitIds.has(iu.state.id), gameAssets,
         );
+        // Job-specific lightweight Citizen work animations & Idle indicator
+        if (iu.state.type === 'citizen') {
+          const swing = Math.sin(timeSec * 8.5 + iu.x * 2.1);
+          if (iu.state.state === 'gather') {
+            ctx.save();
+            ctx.translate(ux + 7, uy - 5);
+            ctx.rotate(-0.4 + swing * 0.75);
+            if (iu.state.gatherResource === 'timber') {
+              // Axe chopping swing + wood-chip fleck
+              ctx.strokeStyle = '#92400e';
+              ctx.lineWidth = 2;
+              ctx.beginPath(); ctx.moveTo(0, 4); ctx.lineTo(0, -8); ctx.stroke();
+              ctx.fillStyle = '#cbd5e1';
+              ctx.fillRect(0, -9, 5, 4);
+              if (swing > 0.7) {
+                ctx.fillStyle = '#fde68a';
+                ctx.fillRect(5, -6, 2.5, 2.5);
+              }
+            } else if (iu.state.gatherResource === 'metal') {
+              // Pickaxe strike + stone/iron spark
+              ctx.strokeStyle = '#78350f';
+              ctx.lineWidth = 2;
+              ctx.beginPath(); ctx.moveTo(0, 4); ctx.lineTo(0, -8); ctx.stroke();
+              ctx.strokeStyle = '#e2e8f0';
+              ctx.lineWidth = 2;
+              ctx.beginPath(); ctx.moveTo(-4, -7); ctx.lineTo(5, -7); ctx.stroke();
+              if (swing > 0.72) {
+                ctx.fillStyle = '#fef08a';
+                ctx.beginPath(); ctx.arc(5, -6, 2.2, 0, Math.PI * 2); ctx.fill();
+              }
+            } else if (iu.state.gatherResource === 'food') {
+              // Farm hoe/scythe reaping motion + golden grain fleck
+              ctx.strokeStyle = '#a16207';
+              ctx.lineWidth = 1.8;
+              ctx.beginPath(); ctx.moveTo(0, 5); ctx.lineTo(0, -7); ctx.stroke();
+              ctx.strokeStyle = '#fef08a';
+              ctx.lineWidth = 1.6;
+              ctx.beginPath(); ctx.arc(2, -6, 4, -Math.PI * 0.5, Math.PI * 0.3); ctx.stroke();
+            }
+            ctx.restore();
+          } else if (iu.state.state === 'build') {
+            // Hammering construction/repair animation
+            ctx.save();
+            ctx.translate(ux + 7, uy - 6);
+            ctx.rotate(-0.3 + swing * 0.8);
+            ctx.strokeStyle = '#78350f';
+            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.moveTo(0, 4); ctx.lineTo(0, -7); ctx.stroke();
+            ctx.fillStyle = '#94a3b8';
+            ctx.fillRect(-3, -9, 6, 3.5);
+            ctx.restore();
+          } else if (iu.state.state === 'idle' && iu.state.ownerId === this.myPlayerId) {
+            // Subtle pulsing idle indicator so idle citizens are immediately spotted & clickable
+            const pulse = 0.55 + 0.45 * Math.sin(timeSec * 4.5);
+            ctx.fillStyle = `rgba(251, 191, 36, ${pulse.toFixed(2)})`;
+            ctx.beginPath();
+            ctx.arc(ux, uy - 21, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#0f172a';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+        }
       }
 
       // Air units remain above ground silhouettes and use the existing screen-space altitude cue.
+      const meAirPlayer = this.myPlayerId ? this.playerById.get(this.myPlayerId) : undefined;
       for (const iu of this.interpUnits.values()) {
-        if (iu.state.type !== 'fighter' && iu.state.type !== 'bomber') continue;
+        if (!UNITS[iu.state.type]?.isFlying) continue;
+        const isFriendlyAir = iu.state.ownerId === this.myPlayerId || Boolean(meAirPlayer?.allies.includes(iu.state.ownerId));
+        if (!isFriendlyAir && !this.isTileVisible(iu.x, iu.y)) continue;
         if (iu.x < minX - 1 || iu.x > maxX + 1 || iu.y < minY - 1 || iu.y > maxY + 1) continue;
         const player = this.playerById.get(iu.state.ownerId);
         if (!player) continue;
+        const ax = iu.x * TILE_PX;
+        const ay = iu.y * TILE_PX;
+        if (iu.state.patrolCenter && this.selectedUnitIds.has(iu.state.id)) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          ctx.arc(iu.state.patrolCenter.x * TILE_PX, iu.state.patrolCenter.y * TILE_PX, 2.6 * TILE_PX, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
         drawUnitSprite(
           ctx, iu.state, player.age, player.color,
-          iu.x * TILE_PX, iu.y * TILE_PX,
+          ax, ay,
           timeSec, this.selectedUnitIds.has(iu.state.id), gameAssets,
         );
+        if (iu.state.fuel !== undefined && iu.state.maxFuel && iu.state.fuel < iu.state.maxFuel * 0.96) {
+          const fp = Math.max(0, Math.min(1, iu.state.fuel / iu.state.maxFuel));
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+          ctx.fillRect(ax - 12, ay + 14, 24, 3.5);
+          ctx.fillStyle = fp <= 0.2 ? '#ef4444' : fp <= 0.45 ? '#f59e0b' : '#38bdf8';
+          ctx.fillRect(ax - 12, ay + 14, 24 * fp, 3.5);
+        }
       }
 
       // 8. Missiles in flight
@@ -1234,11 +1664,37 @@ export class GameRenderer {
       }
     }
 
+    // 8b. Lightweight Rise of Nations Upgrade Wave shimmer rings
+    for (const w of this.upgradeWaves) {
+      const prog = 1 - w.life / w.maxLife;
+      const radius = 14 + prog * w.maxR;
+      const alpha = Math.max(0, (1 - prog) * 0.72);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = w.color;
+      ctx.lineWidth = 4 * (1 - prog * 0.65);
+      ctx.beginPath();
+      ctx.arc(w.x, w.y, radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(w.x, w.y, Math.max(4, radius * 0.78), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Viewport pixel bounds for projectile & particle culling (M1 8GB perf)
+    const cullMinPxX = this.camera.x - vw / (2 * this.camera.zoom) - 72;
+    const cullMaxPxX = this.camera.x + vw / (2 * this.camera.zoom) + 72;
+    const cullMinPxY = this.camera.y - vh / (2 * this.camera.zoom) - 72;
+    const cullMaxPxY = this.camera.y + vh / (2 * this.camera.zoom) + 72;
+
     // 9. Projectiles (parabolic arrow arcs, musket tracers, cannon shells)
     for (const pr of this.projectiles) {
       if (!pr.active) continue;
       const x = pr.sx + (pr.tx - pr.sx) * pr.t;
       const y = pr.sy + (pr.ty - pr.sy) * pr.t;
+      if (x < cullMinPxX || x > cullMaxPxX || y < cullMinPxY || y > cullMaxPxY) continue;
       if (pr.kind === 'arrow') {
         const arc = Math.sin(pr.t * Math.PI) * 18;
         ctx.strokeStyle = '#fef08a';
@@ -1256,9 +1712,23 @@ export class GameRenderer {
         ctx.stroke();
       } else {
         const arc = Math.sin(pr.t * Math.PI) * 34;
-        ctx.fillStyle = '#1e293b';
+        const prevT = Math.max(0, pr.t - 0.14);
+        const px0 = pr.sx + (pr.tx - pr.sx) * prevT;
+        const py0 = pr.sy + (pr.ty - pr.sy) * prevT - Math.sin(prevT * Math.PI) * 34;
+        // Bright smoke & fiery tracer so naval broadsides & artillery shells are clearly visible over dark water
+        ctx.strokeStyle = 'rgba(253, 186, 116, 0.78)';
+        ctx.lineWidth = 2.8;
         ctx.beginPath();
-        ctx.arc(x, y - arc, 4.5, 0, Math.PI * 2);
+        ctx.moveTo(px0, py0);
+        ctx.lineTo(x, y - arc);
+        ctx.stroke();
+        ctx.fillStyle = '#fb923c';
+        ctx.beginPath();
+        ctx.arc(x, y - arc, 5.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fef3c7';
+        ctx.beginPath();
+        ctx.arc(x, y - arc, 2.4, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -1266,6 +1736,7 @@ export class GameRenderer {
     // 10. Pooled particles & shockwave rings
     for (const p of this.particles) {
       if (!p.active) continue;
+      if (p.x < cullMinPxX || p.x > cullMaxPxX || p.y < cullMinPxY || p.y > cullMaxPxY) continue;
       const a = Math.max(0, p.life / p.maxLife);
       ctx.save();
       ctx.globalAlpha = a;
@@ -1314,10 +1785,11 @@ export class GameRenderer {
     if (this.targetMode) {
       const px = this.targetMode.hoverX * TILE_PX;
       const py = this.targetMode.hoverY * TILE_PX;
-      const rad = this.targetMode.kind === 'missile_nuke' ? 4.8 * TILE_PX : this.targetMode.kind === 'attack_move' ? 1.2 * TILE_PX : 2.2 * TILE_PX;
+      const rad = this.targetMode.kind === 'missile_nuke' ? 4.8 * TILE_PX : this.targetMode.kind === 'patrol' ? 2.6 * TILE_PX : this.targetMode.kind === 'attack_move' ? 1.2 * TILE_PX : 2.2 * TILE_PX;
+      const isPatrol = this.targetMode.kind === 'patrol';
       const attackMove = this.targetMode.kind === 'attack_move';
-      ctx.strokeStyle = attackMove ? '#f59e0b' : '#ef4444';
-      ctx.fillStyle = attackMove ? 'rgba(245, 158, 11, 0.16)' : 'rgba(239, 68, 68, 0.16)';
+      ctx.strokeStyle = isPatrol ? '#38bdf8' : attackMove ? '#f59e0b' : '#ef4444';
+      ctx.fillStyle = isPatrol ? 'rgba(56, 189, 248, 0.16)' : attackMove ? 'rgba(245, 158, 11, 0.16)' : 'rgba(239, 68, 68, 0.16)';
       ctx.lineWidth = 2.5;
       ctx.beginPath(); ctx.arc(px, py, rad, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }

@@ -1,0 +1,57 @@
+Rise of Nations v12 — Background Music Credits
+==============================================
+
+All background music loops in this folder are sourced from Incompetech
+(Kevin MacLeod, https://incompetech.com) and licensed under:
+Creative Commons: By Attribution 4.0 License (CC-BY 4.0)
+http://creativecommons.org/licenses/by/4.0/
+
+Tracks:
+- ancient_peace.ogg — "Eastern Thought" by Kevin MacLeod (Ancient / Classical, PEACE_START)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Eastern%20Thought.mp3
+  License: CC-BY 4.0
+- ancient_war.ogg — "Drums of the Deep" by Kevin MacLeod (Ancient / Classical, WAR_ATTACK)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Drums%20of%20the%20Deep.mp3
+  License: CC-BY 4.0
+- medieval_peace.ogg — "Suonatore di Liuto" by Kevin MacLeod (Medieval, PEACE_START)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Suonatore%20di%20Liuto.mp3
+  License: CC-BY 4.0
+- medieval_war.ogg — "Crusade" by Kevin MacLeod (Medieval, WAR_ATTACK)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Crusade.mp3
+  License: CC-BY 4.0
+- gunpowder_peace.ogg — "Lord of the Land" by Kevin MacLeod (Gunpowder, PEACE_START)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Lord%20of%20the%20Land.mp3
+  License: CC-BY 4.0
+- gunpowder_war.ogg — "Clash Defiant" by Kevin MacLeod (Gunpowder, WAR_ATTACK)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Clash%20Defiant.mp3
+  License: CC-BY 4.0
+- enlightenment_peace.ogg — "String Impromptu Number 1" by Kevin MacLeod (Enlightenment, PEACE_START)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/String%20Impromptu%20Number%201.mp3
+  License: CC-BY 4.0
+- enlightenment_war.ogg — "Hall of the Mountain King" by Kevin MacLeod (Enlightenment, WAR_ATTACK)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Hall%20of%20the%20Mountain%20King.mp3
+  License: CC-BY 4.0
+- industrial_peace.ogg — "Sovereign" by Kevin MacLeod (Industrial, PEACE_START)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Sovereign.mp3
+  License: CC-BY 4.0
+- industrial_war.ogg — "Five Armies" by Kevin MacLeod (Industrial, WAR_ATTACK)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Five%20Armies.mp3
+  License: CC-BY 4.0
+- modern_peace.ogg — "Impact Prelude" by Kevin MacLeod (Modern / Information, PEACE_START)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Impact%20Prelude.mp3
+  License: CC-BY 4.0
+- modern_war.ogg — "Volatile Reaction" by Kevin MacLeod (Modern / Information, WAR_ATTACK)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Volatile%20Reaction.mp3
+  License: CC-BY 4.0
+- alarm.ogg — "Danger Storm" by Kevin MacLeod (All Eras, UNDER_ATTACK)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Danger%20Storm.mp3
+  License: CC-BY 4.0
+- victory.ogg — "Call to Adventure" by Kevin MacLeod (All Eras, VICTORY)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Call%20to%20Adventure.mp3
+  License: CC-BY 4.0
+- defeat.ogg — "Heartbreaking" by Kevin MacLeod (All Eras, DEFEAT)
+  Source: https://incompetech.com/music/royalty-free/mp3-royaltyfree/Heartbreaking.mp3
+  License: CC-BY 4.0
+
+Each track has been trimmed to a ~50–60s seamless fade-in/fade-out loop
+and encoded to Ogg Vorbis (44.1 kHz stereo, -q:a 3) for fast web loading.

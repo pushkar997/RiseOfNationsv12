@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AGES, NATIONS, RESOURCE_IDS, RESOURCE_META, TRADE_RESOURCES } from '../../../shared/gameData';
+import { AGES, NATIONS, RESOURCE_IDS, RESOURCE_META, SPECIAL_TECHS, TRADE_RESOURCES, getMarketCaravanIncomeMult, getMarketSpreadTightening, getPlayerMarketPrices } from '../../../shared/gameData';
 import type { ClientMessage, GameSnapshot, PlayerState, TradeResourceId } from '../../../shared/types';
 import { audioEngine } from '../audio/AudioEngine';
 import { ResourceIcon } from './Icons';
@@ -12,6 +12,8 @@ interface TopBarProps {
   onToggleFps: () => void;
   onOpenTech: () => void;
   onOpenDiplomacy: () => void;
+  idleCitizenCount: number;
+  onSelectIdleCitizen: () => void;
   onOpenAudio: () => void;
   muted: boolean;
   onToggleMute: () => void;
@@ -32,6 +34,8 @@ export function TopBar({
   onToggleFps,
   onOpenTech,
   onOpenDiplomacy,
+  idleCitizenCount,
+  onSelectIdleCitizen,
   onOpenAudio,
   muted,
   onToggleMute,
@@ -40,6 +44,11 @@ export function TopBar({
   const [marketOpen, setMarketOpen] = useState(false);
   const [scoresOpen, setScoresOpen] = useState(false);
   const hasMarket = snapshot.buildings.some((b) => b.ownerId === me.id && b.type === 'market' && b.built);
+  const [tradeAmount, setTradeAmount] = useState<100 | 500>(100);
+  const effPrices = getPlayerMarketPrices(snapshot.market, me.techs);
+  const spreadTight = getMarketSpreadTightening(me.techs);
+  const caravanIncomeMult = getMarketCaravanIncomeMult(me.techs);
+  const marketTechs = ['market_barter_1', 'market_coinage_2', 'market_banking_3', 'market_globalization_4'].filter((id) => me.techs.special[id]);
   const nation = NATIONS[me.nation];
   const ageDef = AGES[me.age];
 
@@ -87,7 +96,18 @@ export function TopBar({
         {marketOpen && (
           <div className="hud-panel rounded-xl p-2.5 w-72 space-y-2 text-xs">
             <div className="flex items-center justify-between border-b border-stone-700/70 pb-1.5">
-              <span className="font-bold text-amber-200">Market Exchange (100 units)</span>
+              <span className="font-bold text-amber-200">Market Exchange</span>
+              <div className="flex items-center gap-1 ml-auto mr-2">
+                {([100, 500] as const).map((amt) => (
+                  <button
+                    key={amt}
+                    onClick={() => setTradeAmount(amt)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${tradeAmount === amt ? 'border-amber-400 text-amber-200 bg-amber-500/20' : 'border-stone-600 text-stone-400'}`}
+                  >
+                    {amt}
+                  </button>
+                ))}
+              </div>
               <button onClick={() => setMarketOpen(false)} className="text-stone-400 hover:text-stone-100">✕</button>
             </div>
             {!hasMarket && (
@@ -95,8 +115,20 @@ export function TopBar({
                 Build a Market to trade resources.
               </div>
             )}
+            <div className="text-[10px] text-stone-300 bg-stone-900/60 rounded px-2 py-1 leading-snug">
+              <span className="font-semibold text-sky-200">Market research:</span>{' '}
+              {marketTechs.length > 0 ? marketTechs.map((id) => SPECIAL_TECHS[id]?.name ?? id).join(', ') : 'none yet (research at the Market)'}
+              <div className="text-stone-400">
+                Spread {spreadTight > 0 ? `-${Math.round(spreadTight * 100)}%` : 'normal'} • Caravan income {caravanIncomeMult > 1 ? `+${Math.round((caravanIncomeMult - 1) * 100)}%` : 'normal'}
+                {me.techs.special['market_banking_3'] ? ' • faster price recovery' : ''}
+              </div>
+            </div>
             <div className="space-y-1.5">
-              {TRADE_RESOURCES.map((r: TradeResourceId) => (
+              {TRADE_RESOURCES.map((r: TradeResourceId) => {
+                const f = tradeAmount / 100;
+                const buyCost = Math.round(effPrices.buyPrice[r] * f);
+                const sellGain = Math.round(effPrices.sellPrice[r] * f);
+                return (
                 <div key={r} className="flex items-center justify-between gap-2 bg-stone-900/70 rounded-lg px-2 py-1.5">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <ResourceIcon id={r} size={16} />
@@ -104,28 +136,31 @@ export function TopBar({
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
-                      disabled={!hasMarket || me.resources.wealth < snapshot.market.buyPrice[r]}
+                      disabled={!hasMarket || me.resources.wealth < buyCost}
+                      title={`Buy ${tradeAmount} ${r} for ${buyCost} Wealth`}
                       onClick={() => {
                         audioEngine.play('caravan_income');
-                        send({ type: 'cmd_market', action: 'buy', resource: r, amount: 100 });
+                        send({ type: 'cmd_market', action: 'buy', resource: r, amount: tradeAmount });
                       }}
                       className="hud-btn px-2 py-1 rounded text-[10px] font-bold text-emerald-300 tabular-nums"
                     >
-                      Buy {snapshot.market.buyPrice[r]}W
+                      Buy {buyCost}W
                     </button>
                     <button
-                      disabled={!hasMarket || me.resources[r] < 100}
+                      disabled={!hasMarket || me.resources[r] < tradeAmount}
+                      title={`Sell ${tradeAmount} ${r} for ${sellGain} Wealth`}
                       onClick={() => {
                         audioEngine.play('caravan_income');
-                        send({ type: 'cmd_market', action: 'sell', resource: r, amount: 100 });
+                        send({ type: 'cmd_market', action: 'sell', resource: r, amount: tradeAmount });
                       }}
                       className="hud-btn px-2 py-1 rounded text-[10px] font-bold text-amber-300 tabular-nums"
                     >
-                      Sell {snapshot.market.sellPrice[r]}W
+                      Sell {sellGain}W
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
             <div className="text-[10px] text-stone-400 text-center">
               Knowledge cannot be bought, sold, or traded.
@@ -180,6 +215,25 @@ export function TopBar({
           >
             {ageDef.name.slice(0, 4)}
           </button>
+          {snapshot.armageddonCount !== undefined && snapshot.armageddonCount < 10 && (
+            <div
+              className="px-2 py-1 rounded-lg bg-red-600/90 border border-red-300 text-white text-[11px] font-black tracking-wide animate-pulse tabular-nums"
+              title="Nuclear Armageddon Countdown — at 0, all nations are defeated!"
+            >
+              ☢ ARMAGEDDON: {snapshot.armageddonCount}
+            </div>
+          )}
+          <button
+            onClick={() => {
+              audioEngine.play('ui_click');
+              onSelectIdleCitizen();
+            }}
+            disabled={idleCitizenCount === 0}
+            className={`hud-btn px-2 py-1 rounded-lg text-[11px] font-bold ${idleCitizenCount > 0 ? 'text-amber-300 border-amber-500/60' : 'text-stone-500 opacity-60'}`}
+            title={idleCitizenCount > 0 ? `Select & jump to Idle Citizen (${idleCitizenCount} idle)` : 'All Citizens are working'}
+          >
+            👷 {idleCitizenCount}
+          </button>
           <button
             onClick={() => {
               audioEngine.play('ui_click');
@@ -199,6 +253,14 @@ export function TopBar({
             title="Diplomacy & Standings"
           >
             ⚔
+            {(() => {
+              const incoming = (snapshot.diplomacyProposals ?? []).filter((pr) => pr.toPlayerId === me.id).length;
+              return incoming > 0 ? (
+                <span className="ml-1 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-stone-950 text-[9px] font-black animate-pulse">
+                  {incoming}
+                </span>
+              ) : null;
+            })()}
           </button>
           <button
             onClick={onToggleMute}

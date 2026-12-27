@@ -3,9 +3,11 @@ import {
   AGES,
   BUILDINGS,
   CRUISE_MISSILE_COST,
+  DEV_FREE_CREATION,
   DEV_FREE_FAST_UPGRADES,
   NATIONS,
   NUKE_MISSILE_COST,
+  RARE_RESOURCE_INFO,
   RESOURCE_IDS,
   SPECIAL_TECHS,
   UNITS,
@@ -31,8 +33,9 @@ interface CommandTrayProps {
   selectedUnitIds: string[];
   selectedBuildingId: string | null;
   activeBuildMode: BuildingType | null;
+  targetActive?: string | null;
   onEnterBuildMode: (type: BuildingType | null) => void;
-  onEnterTargetMode: (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'attack_move' | 'move' | null, siloId?: string) => void;
+  onEnterTargetMode: (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'patrol' | 'attack_move' | 'move' | null, siloId?: string) => void;
   onOpenTech: () => void;
   send: (msg: ClientMessage) => void;
 }
@@ -61,6 +64,7 @@ export function CommandTray({
   selectedUnitIds,
   selectedBuildingId,
   activeBuildMode,
+  targetActive,
   onEnterBuildMode,
   onEnterTargetMode,
   onOpenTech,
@@ -79,8 +83,9 @@ export function CommandTray({
 
   const hasCitizen = selUnits.some((u) => u.type === 'citizen');
   const hasCombatUnit = selUnits.some((u) => UNITS[u.type].isCombat);
-  const hasAircraft = selUnits.some((u) => u.type === 'fighter' || u.type === 'bomber');
+  const hasAircraft = selUnits.some((u) => u.type === 'fighter' || u.type === 'bomber' || u.type === 'helicopter' || u.type === 'recon_plane');
   const singleCaravan = selUnits.length === 1 && selUnits[0].type === 'caravan' ? selUnits[0] : undefined;
+  const singleMerchant = selUnits.length === 1 && selUnits[0].type === 'merchant' ? selUnits[0] : undefined;
   const singleTransport = selUnits.length === 1 && selUnits[0].type === 'transport_ship' ? selUnits[0] : undefined;
 
   const queuedPop = snapshot.buildings
@@ -131,6 +136,37 @@ export function CommandTray({
       )}
 
       <div className="hud-panel rounded-2xl p-2 sm:p-2.5 w-full space-y-2">
+        {/* Merchant Selected Info */}
+        {singleMerchant && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
+            <div className="flex items-center gap-2">
+              <UnitIcon type="merchant" size={24} />
+              <div>
+                <div className="font-bold text-violet-200">Merchant (HP {Math.round(singleMerchant.hp)}/{singleMerchant.maxHp})</div>
+                {singleMerchant.merchantSite ? (
+                  <div className="text-[11px] text-stone-300">
+                    {(() => {
+                      const site = snapshot.rareResources?.find((s) => s.x === singleMerchant.merchantSite!.x && s.y === singleMerchant.merchantSite!.y);
+                      const info = site ? RARE_RESOURCE_INFO[site.kind] : undefined;
+                      return singleMerchant.state === 'trade'
+                        ? <>Trading {info ? info.name : 'Rare Resource'} • <strong className="text-amber-300">Wealth{info && info.bonus !== 'wealth' ? ' + ' + info.bonus : ''}</strong> every 6s</>
+                        : <>Travelling to {info ? info.name : 'Rare Resource'}</>;
+                    })()}
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-stone-400">Right-click a Rare Resource (gem marker) to start trading it.</div>
+                )}
+              </div>
+            </div>
+            <button
+              onClick={() => send({ type: 'cmd_delete', entityIds: [singleMerchant.id] })}
+              className="hud-btn px-2 py-1 rounded text-[10px] text-red-300"
+            >
+              Disband
+            </button>
+          </div>
+        )}
+
         {/* Caravan Selected Info */}
         {singleCaravan && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
@@ -221,7 +257,7 @@ export function CommandTray({
                 const def = BUILDINGS[t];
                 const cost = getBuildCost(t);
                 const locked = !DEV_FREE_FAST_UPGRADES && me.age < def.minAge;
-                const affordable = DEV_FREE_FAST_UPGRADES || canAfford(me.resources, cost);
+                const affordable = DEV_FREE_CREATION || DEV_FREE_FAST_UPGRADES || canAfford(me.resources, cost);
                 const label = t === 'stable' && me.age >= 5 ? def.industrialName! : def.name;
                 return (
                   <button
@@ -268,6 +304,75 @@ export function CommandTray({
               </div>
             </div>
             <div className="flex items-center gap-1.5">
+              {selUnits.some((u) => u.type === 'scout') && (() => {
+                const scoutIds = selUnits.filter((u) => u.type === 'scout').map((u) => u.id);
+                const exploring = selUnits.filter((u) => u.type === 'scout').every((u) => Boolean(u.autoExplore));
+                return (
+                  <button
+                    onClick={() => {
+                      audioEngine.play('ui_click');
+                      send({ type: 'cmd_auto_explore', unitIds: scoutIds, enabled: !exploring });
+                    }}
+                    className={'px-2.5 py-1.5 rounded-xl font-bold text-xs border transition-colors ' + (exploring ? 'bg-emerald-500/90 text-stone-950 border-emerald-300' : 'hud-btn text-emerald-300 border-emerald-700/60')}
+                    title="Toggle autonomous Scout map exploration"
+                  >
+                    🧭 {exploring ? 'Exploring' : 'Auto-Explore'}
+                  </button>
+                );
+              })()}
+              {(() => {
+                const gen = selUnits.find((u) => u.type === 'general');
+                if (!gen) return null;
+                const abils: Array<{ id: 'entrench' | 'forced_march' | 'ambush' | 'decoy_army'; label: string; tip: string }> = [
+                  { id: 'entrench', label: '🛡 Entrench', tip: '+35% defense to nearby infantry/siege (15s)' },
+                  { id: 'forced_march', label: '⚡ Forced March', tip: '+35% move speed to nearby land units (12s)' },
+                  { id: 'ambush', label: '🌿 Ambush', tip: 'Stealth nearby infantry & cavalry (12s)' },
+                  { id: 'decoy_army', label: '👥 Decoy Army', tip: 'Spawn 3 illusion units to draw enemy fire (18s)' },
+                ];
+                return abils.map((a) => {
+                  const cd = Math.ceil(gen.abilityCooldowns?.[a.id] ?? 0);
+                  return (
+                    <button
+                      key={a.id}
+                      disabled={cd > 0}
+                      title={a.tip}
+                      onClick={() => {
+                        audioEngine.play('ui_click');
+                        send({ type: 'cmd_unit_ability', unitId: gen.id, ability: a.id });
+                      }}
+                      className={'px-2.5 py-1.5 rounded-xl font-bold text-[11px] ' + (cd > 0 ? 'hud-btn text-stone-500 opacity-50 cursor-not-allowed' : 'hud-btn text-amber-200 hover:text-amber-100')}
+                    >
+                      {a.label}{cd > 0 ? ' (' + cd + 's)' : ''}
+                    </button>
+                  );
+                });
+              })()}
+              {(() => {
+                const spy = selUnits.find((u) => u.type === 'spy');
+                if (!spy) return null;
+                const abils: Array<{ id: 'bribe' | 'informer' | 'counter_intel'; label: string; tip: string }> = [
+                  { id: 'bribe', label: '💰 Bribe', tip: 'Convert nearest enemy land unit within 6.5 tiles (120 Wealth)' },
+                  { id: 'informer', label: '👁 Informer', tip: 'Reveal enemy area for 20s' },
+                  { id: 'counter_intel', label: '🔎 Counter-Intel', tip: 'Reveal & neutralize enemy Spies within 7 tiles' },
+                ];
+                return abils.map((a) => {
+                  const cd = Math.ceil(spy.abilityCooldowns?.[a.id] ?? 0);
+                  return (
+                    <button
+                      key={a.id}
+                      disabled={cd > 0}
+                      title={a.tip}
+                      onClick={() => {
+                        audioEngine.play('ui_click');
+                        send({ type: 'cmd_unit_ability', unitId: spy.id, ability: a.id });
+                      }}
+                      className={'px-2.5 py-1.5 rounded-xl font-bold text-[11px] ' + (cd > 0 ? 'hud-btn text-stone-500 opacity-50 cursor-not-allowed' : 'hud-btn text-purple-200 hover:text-purple-100')}
+                    >
+                      {a.label}{cd > 0 ? ' (' + cd + 's)' : ''}
+                    </button>
+                  );
+                });
+              })()}
               <button
                 onClick={() => {
                   audioEngine.play('ui_click');
@@ -306,22 +411,70 @@ export function CommandTray({
                   {selUnits.length}× {UNITS[selUnits[0].type].ageNames?.[me.age] ?? UNITS[selUnits[0].type].name} Ready
                 </div>
                 <div className="text-[10px] text-stone-300">
-                  {selUnits[0].type === 'bomber'
-                    ? 'Bomber: Heavy AoE vs Ships & Buildings • Returns to base'
-                    : 'Fighter: Intercepts enemy aircraft & strafes ground/ships'}
+                  {selUnits[0].rearmTimer && selUnits[0].rearmTimer > 0
+                    ? 'Rearming at Airbase (' + selUnits[0].rearmTimer.toFixed(1) + 's)...'
+                    : selUnits[0].escortTargetId
+                    ? 'Escorting friendly Bomber • Auto-intercepting enemy aircraft'
+                    : selUnits[0].type === 'bomber'
+                    ? 'Bomber: Carpet-bomb runs vs Buildings & Formations • RTBs to rearm'
+                    : 'Fighter: Dogfights enemy aircraft, escorts Bombers & strafes ground'}
                 </div>
               </div>
             </div>
             <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => {
-                  audioEngine.play('ui_click');
-                  onEnterTargetMode('air_strike');
-                }}
-                className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs"
-              >
-                ✈ Air Strike
-              </button>
+              {selUnits.some((u) => u.type === 'fighter') && (() => {
+                const fighters = selUnits.filter((u) => u.type === 'fighter');
+                const fighterIds = fighters.map((u) => u.id);
+                const cx = fighters.reduce((s, u) => s + u.x, 0) / Math.max(1, fighters.length);
+                const cy = fighters.reduce((s, u) => s + u.y, 0) / Math.max(1, fighters.length);
+                const friendlyBombers = snapshot.units
+                  .filter((u) => u.type === 'bomber' && (u.ownerId === me.id || me.allies.includes(u.ownerId)))
+                  .sort((a, b) => {
+                    const aStrike = a.state === 'strike' ? 0 : 1;
+                    const bStrike = b.state === 'strike' ? 0 : 1;
+                    if (aStrike !== bStrike) return aStrike - bStrike;
+                    return Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy);
+                  });
+                const targetBomber = friendlyBombers[0];
+                const isEscorting = selUnits.some((u) => u.type === 'fighter' && Boolean(u.escortTargetId));
+                return (
+                  <button
+                    disabled={!targetBomber}
+                    title={targetBomber ? 'Assign Fighters to escort friendly Bomber & intercept threats' : 'Train a Bomber to enable Fighter escort'}
+                    onClick={() => {
+                      if (!targetBomber) return;
+                      audioEngine.play('ui_click');
+                      send({ type: 'cmd_escort', unitIds: fighterIds, targetId: targetBomber.id });
+                    }}
+                    className={'px-3 py-2 rounded-xl font-bold text-xs transition-colors ' + (isEscorting ? 'bg-amber-400 text-stone-950' : targetBomber ? 'hud-btn text-sky-200' : 'hud-btn text-stone-500 opacity-50 cursor-not-allowed')}
+                  >
+                    🛡 {isEscorting ? 'Escorting' : 'Escort Bomber'}
+                  </button>
+                );
+              })()}
+              {selUnits.some((u) => u.type === 'fighter' || u.type === 'recon_plane') && (
+                <button
+                  onClick={() => {
+                    audioEngine.play('ui_click');
+                    onEnterTargetMode('patrol');
+                  }}
+                  className="hud-btn px-3 py-2 rounded-xl text-sky-200 font-bold text-xs"
+                  title="Orbit target area and auto-intercept enemy aircraft"
+                >
+                  🌀 Patrol
+                </button>
+              )}
+              {selUnits.some((u) => u.type === 'fighter' || u.type === 'bomber') && (
+                <button
+                  onClick={() => {
+                    audioEngine.play('ui_click');
+                    onEnterTargetMode('air_strike');
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs"
+                >
+                  ✈ Air Strike
+                </button>
+              )}
               <button
                 onClick={() => {
                   audioEngine.play('ui_click');
@@ -389,7 +542,7 @@ export function CommandTray({
         )}
 
         {/* Other Non-Combat Units Quick Info */}
-        {!hasCitizen && !hasCombatUnit && !singleCaravan && !singleTransport && !hasAircraft && selUnits.length > 0 && (
+        {!hasCitizen && !hasCombatUnit && !singleCaravan && !singleMerchant && !singleTransport && !hasAircraft && selUnits.length > 0 && (
           <div className="flex items-center justify-between gap-2 text-xs px-1">
             <div className="flex items-center gap-2">
               <UnitIcon type={selUnits[0].type} size={24} />
@@ -398,7 +551,9 @@ export function CommandTray({
                   {selUnits.length}× {UNITS[selUnits[0].type].ageNames?.[me.age] ?? UNITS[selUnits[0].type].name}
                 </div>
                 <div className="text-[10px] text-stone-400">
-                  Right-click or tap ground to move
+                  {selUnits[0].type === 'general'
+                    ? 'Command Aura: +15% Attack, Defense & Speed to nearby friendly military (radius 5)'
+                    : 'Right-click or tap ground to move'}
                 </div>
               </div>
             </div>
@@ -429,7 +584,7 @@ export function CommandTray({
                     HP {Math.round(selBuilding.hp)}/{selBuilding.maxHp}
                     {BUILDINGS[selBuilding.type].trains.length > 0 ? ` • Pop ${me.pop}/${me.popCap}${queuedPop > 0 ? ` (+${queuedPop}q)` : ''}` : ''}
                     {selBuilding.type === 'university' ? ` • Scholars ${selBuilding.scholarsAssigned}/7` : ''}
-                    {selBuilding.type === 'market' ? ` • Caravans ${me.caravanCount}/${me.caravanCap}` : ''}
+                    {selBuilding.type === 'market' ? ` • Caravans ${me.caravanCount}/${me.caravanCap} • Merchants ${snapshot.units.filter((u) => u.ownerId === me.id && u.type === 'merchant').length}` : ''}
                     {selBuilding.garrisonIds.length > 0 ? ` • Garrison ${selBuilding.garrisonIds.length}` : ''}
                   </div>
                   <div className="text-[9px] text-stone-500 truncate" title={`Building ID ${selBuilding.id}`}>
@@ -487,7 +642,13 @@ export function CommandTray({
               </div>
             </div>
 
-            {/* Active queue bar */}
+            {selBuilding.type === 'city' && selBuilding.assimilationTimer && selBuilding.assimilationTimer > 0 && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-amber-950/80 border border-amber-500/60 text-amber-200 text-[11px] font-semibold">
+                ⏳ Assimilating captured city ({Math.ceil(selBuilding.assimilationTimer)}s remaining) — training & border expansion paused.
+              </div>
+            )}
+
+            {/* Active queue bar (click any queued item to cancel & refund) */}
             {selBuilding.queue.length > 0 && (
               <div className="flex items-center gap-2 bg-stone-900/80 rounded-lg px-2 py-1 text-[10px]">
                 <span className="text-amber-300 font-bold truncate">
@@ -495,13 +656,34 @@ export function CommandTray({
                     ? `Training ${UNITS[selBuilding.queue[0].targetId as UnitType]?.name ?? selBuilding.queue[0].targetId}`
                     : `Researching…`}
                 </span>
-                <div className="flex-1 h-1.5 bg-stone-700 rounded-full overflow-hidden">
+                <div className="flex-1 h-1.5 bg-stone-700 rounded-full overflow-hidden min-w-[40px]">
                   <div
                     className="h-full bg-amber-400 transition-all"
                     style={{ width: `${Math.min(100, (selBuilding.queue[0].progress / selBuilding.queue[0].duration) * 100)}%` }}
                   />
                 </div>
-                <span className="text-stone-400 tabular-nums">({selBuilding.queue.length})</span>
+                <div className="flex items-center gap-1 overflow-x-auto">
+                  {selBuilding.queue.map((qItem, qIdx) => {
+                    const qName =
+                      qItem.kind === 'unit'
+                        ? UNITS[qItem.targetId as UnitType]?.ageNames?.[me.age] ?? UNITS[qItem.targetId as UnitType]?.name ?? qItem.targetId
+                        : SPECIAL_TECHS[qItem.targetId]?.name ?? qItem.targetId;
+                    return (
+                      <button
+                        key={qItem.id}
+                        title={`Cancel ${qName} (refunds cost)`}
+                        onClick={() => {
+                          audioEngine.play('ui_click');
+                          send({ type: 'cmd_cancel_queue', buildingId: selBuilding.id, index: qIdx });
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-red-900/80 border border-stone-600/70 hover:border-red-400/70 text-[9px] text-stone-200 flex items-center gap-1 shrink-0 transition-colors"
+                      >
+                        <span className="max-w-[54px] truncate">{qName}</span>
+                        <span className="text-red-300 font-bold">×</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -512,7 +694,7 @@ export function CommandTray({
                 const cost = ut === 'caravan' ? getCaravanCost(me.caravansBuilt) : uDef.cost;
                 const locked = !DEV_FREE_FAST_UPGRADES && me.age < uDef.minAge;
                 const capBlocked = ut === 'caravan' ? me.caravanCount >= me.caravanCap : me.pop + queuedPop + uDef.popCost > me.popCap;
-                const canBuy = DEV_FREE_FAST_UPGRADES ? !capBlocked : !locked && !capBlocked && canAfford(me.resources, cost);
+                const canBuy = DEV_FREE_FAST_UPGRADES ? !capBlocked : !locked && !capBlocked && (DEV_FREE_CREATION || canAfford(me.resources, cost));
                 const label = uDef.ageNames?.[me.age] ?? uDef.name;
                 return (
                   <button
@@ -527,7 +709,13 @@ export function CommandTray({
                     className="hud-btn shrink-0 min-w-[60px] h-[52px] rounded-xl flex flex-col items-center justify-center gap-0.5 px-2"
                   >
                     <UnitIcon type={ut} size={22} />
-                    <span className="text-[9px] font-semibold text-stone-200 leading-none truncate max-w-[58px]">{label}</span>
+                    {capBlocked ? (
+                      <span className="text-[8px] font-bold text-red-300 leading-none whitespace-nowrap rounded bg-red-950/80 px-1 py-0.5">
+                        {ut === 'caravan' ? 'Cap full' : 'Pop full'}
+                      </span>
+                    ) : (
+                      <span className="text-[9px] font-semibold text-stone-200 leading-none truncate max-w-[58px]">{label}</span>
+                    )}
                   </button>
                 );
               })}
@@ -538,7 +726,7 @@ export function CommandTray({
                 const owned = Boolean(me.techs.special[tid]);
                 const prereqMet = DEV_FREE_FAST_UPGRADES || !tech.requires || Boolean(me.techs.special[tech.requires]);
                 const locked = !DEV_FREE_FAST_UPGRADES && (me.age < tech.minAge || !prereqMet);
-                const canBuy = !owned && (DEV_FREE_FAST_UPGRADES || (!locked && canAfford(me.resources, tech.cost)));
+                const canBuy = !owned && (DEV_FREE_FAST_UPGRADES || (!locked && (DEV_FREE_CREATION || canAfford(me.resources, tech.cost))));
                 if (owned) return null;
                 return (
                   <button
@@ -558,34 +746,58 @@ export function CommandTray({
                 );
               })}
 
-              {selBuilding.type === 'missile_silo' && (
-                <>
-                  <button
-                    disabled={!selBuilding.built || (!DEV_FREE_FAST_UPGRADES && !canAfford(me.resources, CRUISE_MISSILE_COST))}
-                    onMouseEnter={() => setTooltip({ title: 'Cruise Missile', desc: 'Precision tactical strike.', cost: CRUISE_MISSILE_COST })}
-                    onMouseLeave={() => setTooltip(null)}
-                    onClick={() => {
-                      audioEngine.play('ui_click');
-                      onEnterTargetMode('missile_cruise', selBuilding.id);
-                    }}
-                    className="hud-btn shrink-0 px-3 h-[52px] rounded-xl text-xs font-bold text-amber-300"
-                  >
-                    🚀 Cruise Strike
-                  </button>
-                  <button
-                    disabled={!selBuilding.built || (!DEV_FREE_FAST_UPGRADES && !canAfford(me.resources, NUKE_MISSILE_COST))}
-                    onMouseEnter={() => setTooltip({ title: 'Nuclear Strike', desc: 'Massive AoE devastation + shockwave.', cost: NUKE_MISSILE_COST })}
-                    onMouseLeave={() => setTooltip(null)}
-                    onClick={() => {
-                      audioEngine.play('ui_click');
-                      onEnterTargetMode('missile_nuke', selBuilding.id);
-                    }}
-                    className="hud-btn shrink-0 px-3 h-[52px] rounded-xl text-xs font-bold text-red-400 border-red-500/50"
-                  >
-                    ☢ Nuclear Strike
-                  </button>
-                </>
-              )}
+              {selBuilding.type === 'missile_silo' && (() => {
+                const cruiseActive = targetActive === 'missile_cruise';
+                const nukeActive = targetActive === 'missile_nuke';
+                const cruiseAffordable = DEV_FREE_CREATION || canAfford(me.resources, CRUISE_MISSILE_COST);
+                const nukeAffordable = DEV_FREE_CREATION || canAfford(me.resources, NUKE_MISSILE_COST);
+                const costText = (cost: PartialResourceBag) =>
+                  (['wealth', 'oil', 'metal', 'food', 'timber', 'knowledge'] as const).filter((r) => (cost[r] ?? 0) > 0)
+                    .map((r) => `${cost[r]}${r === 'wealth' ? 'W' : r === 'oil' ? 'O' : r === 'metal' ? 'M' : r[0].toUpperCase()}`)
+                    .join(' ');
+                return (
+                  <>
+                    <button
+                      disabled={!cruiseActive && (!selBuilding.built || !cruiseAffordable)}
+                      aria-pressed={cruiseActive}
+                      title={cruiseActive ? 'Cruise Strike armed — click to cancel' : cruiseAffordable ? 'Cruise Missile: precision tactical strike' : 'Not enough resources for Cruise Missile'}
+                      onMouseEnter={() => setTooltip({ title: 'Cruise Missile', desc: cruiseActive ? 'Armed — click again to cancel targeting.' : 'Precision tactical strike. Click a target on the map.', cost: CRUISE_MISSILE_COST })}
+                      onMouseLeave={() => setTooltip(null)}
+                      onClick={() => {
+                        audioEngine.play('ui_click');
+                        onEnterTargetMode('missile_cruise', selBuilding.id);
+                      }}
+                      className={`hud-btn shrink-0 px-3 h-[52px] rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-0.5 ${
+                        cruiseActive ? 'text-amber-100 ring-2 ring-amber-300 bg-amber-500/30 animate-pulse' : 'text-amber-300'
+                      }`}
+                    >
+                      <span className="leading-none">{cruiseActive ? '🚀 Cancel Strike' : '🚀 Cruise Strike'}</span>
+                      <span className="text-[8px] font-semibold text-stone-300 leading-none tabular-nums">
+                        {cruiseActive ? '(Click to cancel)' : cruiseAffordable ? costText(CRUISE_MISSILE_COST) : `Need ${costText(CRUISE_MISSILE_COST)}`}
+                      </span>
+                    </button>
+                    <button
+                      disabled={!nukeActive && (!selBuilding.built || !nukeAffordable)}
+                      aria-pressed={nukeActive}
+                      title={nukeActive ? 'Nuclear Strike armed — click to cancel' : nukeAffordable ? 'Nuclear Strike: massive AoE devastation' : 'Not enough resources for Nuclear Strike'}
+                      onMouseEnter={() => setTooltip({ title: 'Nuclear Strike', desc: nukeActive ? 'Armed — click again to cancel targeting.' : 'Massive AoE devastation + shockwave. Click a target on the map.', cost: NUKE_MISSILE_COST })}
+                      onMouseLeave={() => setTooltip(null)}
+                      onClick={() => {
+                        audioEngine.play('ui_click');
+                        onEnterTargetMode('missile_nuke', selBuilding.id);
+                      }}
+                      className={`hud-btn shrink-0 px-3 h-[52px] rounded-xl text-xs font-bold border-red-500/50 flex flex-col items-center justify-center gap-0.5 ${
+                        nukeActive ? 'text-red-100 ring-2 ring-red-400 bg-red-500/30 animate-pulse' : 'text-red-400'
+                      }`}
+                    >
+                      <span className="leading-none">{nukeActive ? '☢ Cancel Strike' : '☢ Nuclear Strike'}</span>
+                      <span className="text-[8px] font-semibold text-stone-300 leading-none tabular-nums">
+                        {nukeActive ? '(Click to cancel)' : nukeAffordable ? costText(NUKE_MISSILE_COST) : `Need ${costText(NUKE_MISSILE_COST)}`}
+                      </span>
+                    </button>
+                  </>
+                );
+              })()}
             </div>
           </div>
         )}

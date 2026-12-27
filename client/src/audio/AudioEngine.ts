@@ -1,6 +1,6 @@
 import type { AgeIndex, NationId } from '../../../shared/types';
 import { NATIONS } from '../../../shared/gameData';
-import { OPTIONAL_MUSIC_MANIFEST, OptionalMusicLoader, type MusicMood } from './musicLoader';
+import { ageToMusicEra, OPTIONAL_MUSIC_MANIFEST, OptionalMusicLoader, type MusicEra, type MusicMood } from './musicLoader';
 
 export type SfxEvent =
   | 'ui_click'
@@ -19,7 +19,12 @@ export type SfxEvent =
   | 'cannon_boom'
   | 'building_destroy'
   | 'city_alarm'
-  | 'missile_launch';
+  | 'missile_launch'
+  | 'machine_gun'
+  | 'flak_burst'
+  | 'jet_flyby'
+  | 'bomb_explosion'
+  | 'nuke_detonation';
 
 const STORAGE_KEY = 'eod_audio_settings_v1';
 
@@ -133,6 +138,7 @@ interface ActiveExternalTrack {
   source: AudioBufferSourceNode;
   gain: GainNode;
   mood: MusicMood;
+  trackKey: string;
 }
 
 export class AudioEngine {
@@ -167,6 +173,7 @@ export class AudioEngine {
   private droneOsc: OscillatorNode | null = null;
   private droneFilter: BiquadFilterNode | null = null;
   private moodHoldUntil = 0;
+  private warDecayTimer: number | null = null;
   private optionalMusic = new OptionalMusicLoader();
   private externalTrack: ActiveExternalTrack | null = null;
   private externalLoadStarted = false;
@@ -185,7 +192,9 @@ export class AudioEngine {
 
   setAge(age: AgeIndex) {
     if (this.age === age) return;
+    const prevEra = ageToMusicEra(this.age);
     this.age = age;
+    const nextEra = ageToMusicEra(age);
     const profile = ERA_PROFILES[age] ?? ERA_PROFILES[0];
     if (this.ctx && this.droneOsc && this.droneFilter) {
       const t = this.ctx.currentTime;
@@ -194,6 +203,9 @@ export class AudioEngine {
     }
     if (this.unlocked) {
       this.startMusicSequencer();
+      if (prevEra !== nextEra) {
+        this.applyMoodMusic(this.mood);
+      }
     }
   }
 
@@ -398,7 +410,24 @@ export class AudioEngine {
     if (nextMood !== 'VICTORY' && nextMood !== 'DEFEAT' && nextMood !== 'UNDER_ATTACK' && nowMs < this.moodHoldUntil) {
       return;
     }
-    if (holdSeconds > 0) this.moodHoldUntil = nowMs + holdSeconds * 1000;
+    if (nextMood === 'WAR_ATTACK' || nextMood === 'UNDER_ATTACK') {
+      const decaySec = Math.max(9, Math.min(13, holdSeconds || 11));
+      this.moodHoldUntil = nowMs + decaySec * 1000;
+      if (this.warDecayTimer !== null) window.clearTimeout(this.warDecayTimer);
+      this.warDecayTimer = window.setTimeout(() => {
+        this.warDecayTimer = null;
+        if (this.mood === 'WAR_ATTACK' || this.mood === 'UNDER_ATTACK') {
+          this.moodHoldUntil = 0;
+          this.setMood('PEACE_START');
+        }
+      }, decaySec * 1000 + 80);
+    } else {
+      if (this.warDecayTimer !== null) {
+        window.clearTimeout(this.warDecayTimer);
+        this.warDecayTimer = null;
+      }
+      if (holdSeconds > 0) this.moodHoldUntil = nowMs + holdSeconds * 1000;
+    }
     if (this.mood === nextMood) return;
     this.mood = nextMood;
 
@@ -408,26 +437,36 @@ export class AudioEngine {
   private applyMoodMusic(mood: MusicMood) {
     if (!this.ctx || !this.peaceGain || !this.warGain || !this.alertGain) return;
     const t = this.ctx.currentTime;
-    const buffer = this.optionalMusic.getBuffer(mood);
-    if (buffer) {
-      this.startExternalTrack(mood, buffer, t);
-      this.fadeProceduralLayers(t);
-      return;
-    }
+    const era = ageToMusicEra(this.age);
 
-    this.fadeExternalTrack(t);
+    // For WAR_ATTACK and UNDER_ATTACK, keep the calm peace bed softly underneath and layer
+    // light rhythmic war drums instead of heavy blaring war/alarm loops.
     if (mood === 'PEACE_START') {
-      this.peaceGain.gain.setTargetAtTime(1.0, t, 0.7);
-      this.warGain.gain.setTargetAtTime(0.0001, t, 0.7);
-      this.alertGain.gain.setTargetAtTime(0.0001, t, 0.6);
+      const trackKey = this.optionalMusic.getTrackKey(mood, era);
+      const buffer = this.optionalMusic.getBuffer(mood, era);
+      if (buffer && trackKey) {
+        this.startExternalTrack(mood, trackKey, era, buffer, t);
+        this.fadeProceduralLayers(t);
+        return;
+      }
+      this.fadeExternalTrack(t);
+      this.peaceGain.gain.setTargetAtTime(1.0, t, 0.9);
+      this.warGain.gain.setTargetAtTime(0.0001, t, 0.9);
+      this.alertGain.gain.setTargetAtTime(0.0001, t, 0.8);
     } else if (mood === 'WAR_ATTACK') {
-      this.peaceGain.gain.setTargetAtTime(0.25, t, 0.7);
-      this.warGain.gain.setTargetAtTime(1.0, t, 0.6);
+      if (this.externalTrack) {
+        this.externalTrack.gain.gain.setTargetAtTime(0.5, t, 0.8);
+      }
+      this.peaceGain.gain.setTargetAtTime(this.externalTrack ? 0.0001 : 0.6, t, 0.8);
+      this.warGain.gain.setTargetAtTime(0.36, t, 0.7);
       this.alertGain.gain.setTargetAtTime(0.0001, t, 0.5);
     } else if (mood === 'UNDER_ATTACK') {
-      this.peaceGain.gain.setTargetAtTime(0.15, t, 0.4);
-      this.warGain.gain.setTargetAtTime(0.65, t, 0.4);
-      this.alertGain.gain.setTargetAtTime(1.0, t, 0.25);
+      if (this.externalTrack) {
+        this.externalTrack.gain.gain.setTargetAtTime(0.42, t, 0.6);
+      }
+      this.peaceGain.gain.setTargetAtTime(this.externalTrack ? 0.0001 : 0.5, t, 0.6);
+      this.warGain.gain.setTargetAtTime(0.42, t, 0.5);
+      this.alertGain.gain.setTargetAtTime(0.16, t, 0.4);
     } else {
       this.peaceGain.gain.setTargetAtTime(0.0001, t, 0.4);
       this.warGain.gain.setTargetAtTime(0.0001, t, 0.4);
@@ -440,30 +479,34 @@ export class AudioEngine {
     if (!this.ctx || this.externalLoadStarted) return;
     this.externalLoadStarted = true;
     const context = this.ctx;
-    void this.optionalMusic.preload(context, OPTIONAL_MUSIC_MANIFEST).then(() => {
+    const tryActivateCurrentTrack = () => {
       if (this.ctx !== context || !this.unlocked) return;
-      const buffer = this.optionalMusic.getBuffer(this.mood);
-      if (buffer) {
+      const era = ageToMusicEra(this.age);
+      const trackKey = this.optionalMusic.getTrackKey(this.mood, era);
+      const buffer = this.optionalMusic.getBuffer(this.mood, era);
+      if (buffer && trackKey && this.externalTrack?.trackKey !== trackKey) {
         const t = context.currentTime;
-        this.startExternalTrack(this.mood, buffer, t);
+        this.startExternalTrack(this.mood, trackKey, era, buffer, t);
         this.fadeProceduralLayers(t);
       }
-    });
+    };
+    void this.optionalMusic.preload(context, OPTIONAL_MUSIC_MANIFEST, tryActivateCurrentTrack).then(tryActivateCurrentTrack);
   }
 
-  private startExternalTrack(mood: MusicMood, buffer: AudioBuffer, now: number) {
-    if (!this.ctx || !this.musicGain || this.externalTrack?.mood === mood) return;
+  private startExternalTrack(mood: MusicMood, trackKey: string, era: MusicEra, buffer: AudioBuffer, now: number) {
+    if (!this.ctx || !this.musicGain || this.externalTrack?.trackKey === trackKey) return;
     this.fadeExternalTrack(now);
     const source = this.ctx.createBufferSource();
     const gain = this.ctx.createGain();
     source.buffer = buffer;
-    source.loop = this.optionalMusic.getLoop(mood);
+    source.loop = this.optionalMusic.getLoop(mood, era);
+    const targetGain = mood === 'UNDER_ATTACK' ? 0.42 : mood === 'WAR_ATTACK' ? 0.55 : 1;
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(1, now + 2.5);
+    gain.gain.linearRampToValueAtTime(targetGain, now + 2.5);
     source.connect(gain);
     gain.connect(this.musicGain);
     source.start(now);
-    this.externalTrack = { source, gain, mood };
+    this.externalTrack = { source, gain, mood, trackKey };
   }
 
   private fadeExternalTrack(now: number) {
@@ -492,7 +535,7 @@ export class AudioEngine {
     const profile = ERA_PROFILES[this.age] ?? ERA_PROFILES[0];
     this.musicTimer = window.setInterval(() => {
       if (!this.ctx || this.ctx.state !== 'running' || this.settings.muted) return;
-      if (this.externalTrack?.mood === this.mood) return;
+      if (this.externalTrack?.mood === this.mood && this.mood === 'PEACE_START') return;
       if (this.mood === 'VICTORY' || this.mood === 'DEFEAT') return;
 
       const s = this.stepIdx++;
@@ -530,24 +573,22 @@ export class AudioEngine {
         }
       }
 
-      // WAR layer: taiko frame drum + ostinato bass
+      // WAR layer: light, rhythmic frame/taiko war drums (no heavy chaos bass)
       if (this.warGain && (this.mood === 'WAR_ATTACK' || this.mood === 'UNDER_ATTACK')) {
-        if (s % 2 === 0) {
-          const hit = s % 4 === 0 ? 78 : 102;
-          this.playDrum(hit, now, this.warGain, s % 4 === 0 ? 0.28 : 0.16);
-        }
-        if (s % 2 === 0) {
-          const bf = activeProfile.bass[Math.floor(s / 2) % activeProfile.bass.length];
-          this.playBassNote(bf, now, this.warGain, 0.16);
+        if (s % 4 === 0) {
+          this.playDrum(86, now, this.warGain, 0.18);
+        } else if (s % 4 === 2) {
+          this.playDrum(118, now, this.warGain, 0.11);
+        } else if (s % 8 === 7) {
+          this.playDrum(132, now, this.warGain, 0.08);
         }
       }
 
-      // UNDER_ATTACK layer: urgent staccato minor pulse
+      // UNDER_ATTACK layer: subtle double-tap drum accent instead of harsh alarm strings
       if (this.alertGain && this.mood === 'UNDER_ATTACK') {
-        const sf = URGENT_STRINGS[s % URGENT_STRINGS.length];
-        this.playStaccatoString(sf, now, this.alertGain, 0.14);
         if (s % 8 === 0) {
-          this.playDrum(62, now, this.alertGain, 0.3);
+          this.playDrum(74, now, this.alertGain, 0.16);
+          this.playDrum(98, now + 0.14, this.alertGain, 0.11);
         }
       }
     }, profile.stepMs);
@@ -739,26 +780,38 @@ export class AudioEngine {
         }
         break;
       }
-      case 'build_complete':
-        this.tone(392 * pitch, 392 * pitch, 0.35, 'triangle', 0.26, t);
-        this.tone(587.33 * pitch, 587.33 * pitch, 0.45, 'sine', 0.22, t + 0.06);
+      case 'build_complete': {
+        // Subtle, understated warm chime (short ~0.35s)
+        this.tone(110 * pitch, 86 * pitch, 0.09, 'sine', 0.04, t, 240);
+        this.orchChime(392.0 * pitch, 0.26, 0.045, t, 1400);         // G4
+        this.orchChime(493.88 * pitch, 0.28, 0.04, t + 0.045, 1500); // B4
+        this.orchChime(587.33 * pitch, 0.34, 0.055, t + 0.09, 1700); // D5
         break;
+      }
       case 'caravan_income':
-        this.tone(1180 * pitch, 1180 * pitch, 0.1, 'sine', 0.14, t);
-        this.tone(1560 * pitch, 1560 * pitch, 0.12, 'sine', 0.12, t + 0.07);
+        this.orchChime(1046.5 * pitch, 0.13, 0.035, t, 2200);
+        this.orchChime(1318.5 * pitch, 0.17, 0.035, t + 0.055, 2400);
         break;
-      case 'tech_complete':
-        this.tone(440, 440, 0.25, 'triangle', 0.25, t);
-        this.tone(554.37, 554.37, 0.25, 'triangle', 0.25, t + 0.09);
-        this.tone(659.25, 659.25, 0.45, 'sine', 0.28, t + 0.18);
+      case 'tech_complete': {
+        // Subtle 4-note harp chime (no brass swell, ~0.48s)
+        const notes = [293.66, 369.99, 440.0, 587.33];
+        notes.forEach((freq, i) => {
+          const dt = i * 0.055;
+          const dur = i === notes.length - 1 ? 0.42 : 0.26;
+          const vol = i === notes.length - 1 ? 0.055 : 0.04;
+          this.orchChime(freq, dur, vol, t + dt, 1650 + i * 100);
+        });
         break;
-      case 'age_up':
-        // Rising brass-fifth chord + bell swell
-        this.tone(220, 293.66, 0.9, 'sawtooth', 0.18, t, 1400);
-        this.tone(329.63, 440, 0.95, 'sawtooth', 0.18, t + 0.12, 1600);
-        this.tone(587.33, 587.33, 1.3, 'sine', 0.24, t + 0.25);
-        this.tone(880, 880, 1.1, 'triangle', 0.14, t + 0.35);
+      }
+      case 'age_up': {
+        // Understated warm horn triad + soft chime (~0.75s)
+        this.tone(110, 82, 0.16, 'sine', 0.05, t, 240);
+        this.orchBrass(293.66, 0.42, 0.045, t, 900);          // D4
+        this.orchBrass(369.99, 0.55, 0.045, t + 0.12, 1000);  // F#4
+        this.orchBrass(440.0, 0.65, 0.05, t + 0.22, 1100);    // A4
+        this.orchChime(587.33, 0.62, 0.055, t + 0.24, 1800);  // D5 soft bell
         break;
+      }
       case 'melee_hit':
         this.noise(0.06, 2200 * pitch, 'highpass', 0.14, t);
         this.tone(280 * pitch, 120 * pitch, 0.06, 'triangle', 0.12, t);
@@ -786,7 +839,107 @@ export class AudioEngine {
         this.tone(220, 980, 0.85, 'sawtooth', 0.2, t, 1800);
         this.brownNoise(0.85, 0.24, t);
         break;
+      case 'machine_gun':
+        // Rapid 4-round staccato filtered burst
+        for (let i = 0; i < 4; i++) {
+          const bt = t + i * 0.055;
+          const bp = pitch * (0.96 + (i % 2) * 0.06);
+          this.noise(0.042, 1950 * bp, 'bandpass', 0.22, bt);
+          this.tone(240 * bp, 85 * bp, 0.04, 'sawtooth', 0.14, bt, 1100);
+        }
+        break;
+      case 'flak_burst':
+        // Sharp metallic anti-air airburst pop + shrapnel crackle
+        this.noise(0.075, 2800 * pitch, 'bandpass', 0.28, t);
+        this.tone(520 * pitch, 140 * pitch, 0.09, 'square', 0.14, t, 1400);
+        this.brownNoise(0.22, 0.18, t + 0.02);
+        this.noise(0.18, 1900 * pitch, 'highpass', 0.13, t + 0.055);
+        break;
+      case 'jet_flyby':
+        // Doppler-swept filtered jet roar + subtle turbine whine
+        this.sweptNoise(0.85, 420 * pitch, 1650 * pitch, 280 * pitch, 0.24, t);
+        this.tone(620 * pitch, 240 * pitch, 0.75, 'sawtooth', 0.075, t, 1400);
+        break;
+      case 'bomb_explosion':
+        // Brief whistle into deep low-pass impact thump & debris rumble
+        this.tone(640 * pitch, 210 * pitch, 0.1, 'sine', 0.07, t);
+        this.tone(125 * pitch, 28, 0.55, 'sine', 0.44, t + 0.05);
+        this.brownNoise(0.68, 0.42, t + 0.05);
+        this.noise(0.32, 650 * pitch, 'lowpass', 0.24, t + 0.07);
+        break;
+      case 'nuke_detonation':
+        // Blinding flash crack, massive sub-bass shockwave, and prolonged rolling blast
+        this.noise(0.16, 1200, 'bandpass', 0.36, t);
+        this.tone(92, 22, 1.4, 'sine', 0.55, t);
+        this.tone(64, 20, 1.8, 'triangle', 0.38, t + 0.04, 260);
+        this.brownNoise(2.2, 0.52, t + 0.05);
+        this.brownNoise(1.6, 0.34, t + 0.55);
+        break;
     }
+  }
+
+  /** Warm orchestral harp/celesta chime note with soft attack, octave harmonic, and low-pass bloom. */
+  private orchChime(freq: number, dur: number, vol: number, start: number, cutoff = 2200) {
+    if (!this.ctx || !this.sfxGain) return;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(cutoff, start);
+    lp.frequency.exponentialRampToValueAtTime(Math.max(400, cutoff * 0.45), start + dur);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, start);
+    g.gain.linearRampToValueAtTime(vol, start + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.0008, start + dur);
+
+    const o1 = this.ctx.createOscillator();
+    o1.type = 'triangle';
+    o1.frequency.setValueAtTime(freq, start);
+
+    const o2 = this.ctx.createOscillator();
+    o2.type = 'sine';
+    o2.frequency.setValueAtTime(freq * 2, start);
+    const g2 = this.ctx.createGain();
+    g2.gain.setValueAtTime(0.28, start);
+    g2.gain.exponentialRampToValueAtTime(0.01, start + dur * 0.65);
+
+    o1.connect(lp);
+    o2.connect(g2);
+    g2.connect(lp);
+    lp.connect(g);
+    g.connect(this.sfxGain);
+
+    o1.start(start);
+    o2.start(start);
+    o1.stop(start + dur + 0.03);
+    o2.stop(start + dur + 0.03);
+  }
+
+  /** Warm filtered French-horn / brass swell with gentle detune and smooth attack. */
+  private orchBrass(freq: number, dur: number, vol: number, start: number, cutoff = 1100) {
+    if (!this.ctx || !this.sfxGain) return;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.value = 0.8;
+    lp.frequency.setValueAtTime(cutoff * 0.6, start);
+    lp.frequency.linearRampToValueAtTime(cutoff, start + Math.min(0.14, dur * 0.35));
+    lp.frequency.exponentialRampToValueAtTime(cutoff * 0.45, start + dur);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, start);
+    g.gain.linearRampToValueAtTime(vol, start + Math.min(0.075, dur * 0.25));
+    g.gain.exponentialRampToValueAtTime(0.0008, start + dur);
+
+    for (const detune of [-4, 4]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, start);
+      osc.detune.setValueAtTime(detune, start);
+      osc.connect(lp);
+      osc.start(start);
+      osc.stop(start + dur + 0.03);
+    }
+    lp.connect(g);
+    g.connect(this.sfxGain);
   }
 
   private tone(
@@ -846,6 +999,34 @@ export class AudioEngine {
     f.frequency.value = 340;
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(this.sfxGain);
+    src.start(t);
+    src.stop(t + dur + 0.03);
+  }
+
+  private sweptNoise(
+    dur: number,
+    fStart: number,
+    fPeak: number,
+    fEnd: number,
+    vol: number,
+    t: number,
+  ) {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = 1.6;
+    f.frequency.setValueAtTime(Math.max(40, fStart), t);
+    f.frequency.exponentialRampToValueAtTime(Math.max(40, fPeak), t + dur * 0.35);
+    f.frequency.exponentialRampToValueAtTime(Math.max(40, fEnd), t + dur);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(vol, t + dur * 0.32);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     src.connect(f);
     f.connect(g);

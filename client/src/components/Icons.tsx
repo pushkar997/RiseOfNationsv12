@@ -142,6 +142,8 @@ export function UnitIcon({ type, size = 22 }: { type: UnitType; size?: number })
   switch (type) {
     case 'citizen':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><circle cx="12" cy="8" r="3.5" fill="#fde68a" /><path d="M6 20C6 15.5 8.7 13 12 13C15.3 13 18 15.5 18 20" stroke="#fde68a" strokeWidth="2" strokeLinecap="round" /></svg>;
+    case 'merchant':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M7 20L8.5 9H15.5L17 20Z" fill="#7c3aed" stroke="#ddd6fe" strokeWidth="1.2" /><circle cx="12" cy="6" r="3" fill="#fcd9b0" /><rect x="15" y="11" width="5" height="6" rx="1" fill="#b45309" /><circle cx="6" cy="16" r="2.2" fill="#facc15" /></svg>;
     case 'caravan':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><rect x="4" y="9" width="16" height="8" rx="2" fill="#f59e0b" stroke="#78350f" strokeWidth="1.3" /><circle cx="8" cy="18.5" r="2" fill="#fef3c7" /><circle cx="16" cy="18.5" r="2" fill="#fef3c7" /></svg>;
     case 'scholar':
@@ -154,8 +156,14 @@ export function UnitIcon({ type, size = 22 }: { type: UnitType; size?: number })
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M12 4L18 7V13C18 16.5 15 19.2 12 20.5C9 19.2 6 16.5 6 13V7L12 4Z" fill="#dc2626" stroke="#fecaca" strokeWidth="1.4" /></svg>;
     case 'ranged':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M6 19C14 17 17 12 17 5" stroke="#eab308" strokeWidth="2" strokeLinecap="round" /><path d="M6 5L19 18" stroke="#f8fafc" strokeWidth="1.5" /></svg>;
+    case 'light_cavalry':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M3 15H18L20 11H13L10 8H6L3 15Z" fill="#0ea5e9" stroke="#e0f2fe" strokeWidth="1.3" /><path d="M13 10H21" stroke="#facc15" strokeWidth="1.8" strokeLinecap="round" /><circle cx="7" cy="17.5" r="2" fill="#e2e8f0" /><circle cx="16" cy="17.5" r="2" fill="#e2e8f0" /></svg>;
     case 'cavalry':
-      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M4 16H19V11L15 8H9L6 11L4 16Z" fill="#d97706" stroke="#fef3c7" strokeWidth="1.3" /><circle cx="8" cy="17.5" r="2" fill="#e2e8f0" /><circle cx="16" cy="17.5" r="2" fill="#e2e8f0" /></svg>;
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><rect x="3" y="13" width="17" height="5.5" rx="2.5" fill="#475569" stroke="#e2e8f0" strokeWidth="1.2" /><path d="M6 13L8 8.5H15L16.5 13H6Z" fill="#d97706" stroke="#fef3c7" strokeWidth="1.2" /><path d="M14 10H22" stroke="#f8fafc" strokeWidth="2.2" strokeLinecap="round" /></svg>;
+    case 'general':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M12 3L14.4 8.2L20 8.9L15.9 12.8L17 18.4L12 15.6L7 18.4L8.1 12.8L4 8.9L9.6 8.2L12 3Z" fill="#facc15" stroke="#fef9c3" strokeWidth="1.3" /></svg>;
+    case 'spy':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M12 4C8 4 5 8 5 13V19H19V13C19 8 16 4 12 4Z" fill="#312e81" stroke="#c084fc" strokeWidth="1.4" /><path d="M8.5 11.5H15.5" stroke="#38bdf8" strokeWidth="2.2" strokeLinecap="round" /></svg>;
     case 'siege':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M4 15L18 8L20 12L6 19L4 15Z" fill="#94a3b8" stroke="#f8fafc" strokeWidth="1.2" /><circle cx="9" cy="18" r="2.5" fill="#475569" stroke="#e2e8f0" strokeWidth="1.2" /></svg>;
     case 'supply_wagon':
@@ -174,6 +182,14 @@ export function UnitIcon({ type, size = 22 }: { type: UnitType; size?: number })
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M2 15L5 19H19L22 15H2Z" fill="#334155" stroke="#cbd5e1" strokeWidth="1.2" /><rect x="7" y="10" width="6" height="5" fill="#475569" stroke="#f8fafc" strokeWidth="1" /><path d="M13 11.5L19 9.5M13 13.5L19 11.5" stroke="#fbbf24" strokeWidth="1.6" strokeLinecap="round" /></svg>;
     case 'submarine':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><ellipse cx="12" cy="14" rx="9" ry="3.5" fill="#1e293b" stroke="#38bdf8" strokeWidth="1.3" /><path d="M10 11V8H13V11M12 8V5.5H14" stroke="#94a3b8" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+    case 'helicopter':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M4 6H20" stroke="#e2e8f0" strokeWidth="1.8" strokeLinecap="round" /><path d="M12 6V10" stroke="#cbd5e1" strokeWidth="1.5" /><ellipse cx="11" cy="13" rx="6" ry="3.5" fill="#4d7c0f" stroke="#d9f99d" strokeWidth="1.2" /><path d="M17 13H22L21 10" stroke="#84cc16" strokeWidth="1.5" strokeLinecap="round" /><path d="M7 18H15" stroke="#94a3b8" strokeWidth="1.5" strokeLinecap="round" /></svg>;
+    case 'recon_plane':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M12 3L14 11L22 13L14 14L13 20H11L10 14L2 13L10 11L12 3Z" fill="#64748b" stroke="#e2e8f0" strokeWidth="1.2" /><circle cx="12" cy="11" r="1.5" fill="#38bdf8" /></svg>;
+    case 'fishing_boat':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M4 15L7 19H17L20 15H4Z" fill="#92400e" stroke="#fde68a" strokeWidth="1.2" /><path d="M12 15V6L17 11H12" fill="#fef3c7" stroke="#fde68a" strokeWidth="1.1" /></svg>;
+    case 'aircraft_carrier':
+      return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M2 14L5 18H19L22 13H2V14Z" fill="#475569" stroke="#e2e8f0" strokeWidth="1.2" /><path d="M4 13L20 12" stroke="#f8fafc" strokeWidth="1.2" strokeDasharray="2 2" /><rect x="14" y="8" width="4" height="4" fill="#334155" stroke="#cbd5e1" strokeWidth="1" /></svg>;
     case 'transport_ship':
       return <svg width={s} height={s} viewBox="0 0 24 24" fill="none"><path d="M3 15L6 19H18L21 15H3Z" fill="#78350f" stroke="#fde68a" strokeWidth="1.2" /><rect x="7" y="10" width="10" height="5" rx="1" fill="#b45309" stroke="#fef3c7" strokeWidth="1" /></svg>;
   }

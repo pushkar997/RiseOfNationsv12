@@ -1,4 +1,4 @@
-import { TILE_PX } from '../../../shared/gameData';
+import { MAP_HEIGHT, MAP_WIDTH, TILE_PX } from '../../../shared/gameData';
 import type { BuildingState, BuildingType, ClientMessage, MapData, ResourceId } from '../../../shared/types';
 import type { GameRenderer } from './Renderer';
 
@@ -254,8 +254,33 @@ export class InputController {
         });
         this.cb.onWarAction();
         this.cb.onSfx('attack_order');
+      } else if (this.renderer.targetMode.kind === 'patrol') {
+        this.cb.send({
+          type: 'cmd_patrol',
+          unitIds: Array.from(this.renderer.selectedUnitIds),
+          x: w.tx,
+          y: w.ty,
+        });
+        this.cb.onSfx('move_order');
       } else {
         const siloId = this.cb.getActiveMissileSilo();
+        const activeSilo = siloId ? this.renderer.getSnapshot()?.buildings.find((b) => b.id === siloId) : undefined;
+        if (
+          activeSilo &&
+          w.tx >= activeSilo.tx &&
+          w.tx <= activeSilo.tx + activeSilo.size &&
+          w.ty >= activeSilo.ty &&
+          w.ty <= activeSilo.ty + activeSilo.size
+        ) {
+          this.renderer.targetMode = null;
+          this.cb.onTargetFired();
+          return;
+        }
+        if (this.shouldCancelMissileTarget(w.tx, w.ty)) {
+          this.renderer.targetMode = null;
+          this.cb.onTargetFired();
+          return;
+        }
         if (siloId) {
           this.cb.send({
             type: 'cmd_launch_missile',
@@ -505,7 +530,7 @@ export class InputController {
 
     // Check own building hit
     const hitOwnBldg = snap.buildings.find(
-      (b) => b.ownerId === pid && w.tx >= b.tx && w.tx <= b.tx + b.size && w.ty >= b.ty && w.ty <= b.ty + b.size,
+      (b) => b.ownerId === pid && w.tx >= b.tx && w.tx < b.tx + b.size && w.ty >= b.ty && w.ty < b.ty + b.size,
     );
     if (hitOwnBldg) {
       // If selected citizens tapped a damaged/unbuilt building -> repair/build!
@@ -543,9 +568,13 @@ export class InputController {
 
     const w = this.renderer.screenToWorld(sx, sy);
 
-    // 1. Enemy unit hit -> attack
+    // 1. Enemy unit hit -> attack (only visible, non-stealthed enemy units)
     const enemyUnit = this.renderer.getInterpolatedUnits().find(
-      (iu) => iu.state.ownerId !== pid && Math.hypot(iu.x - w.tx, iu.y - w.ty) <= 0.75,
+      (iu) =>
+        iu.state.ownerId !== pid &&
+        !iu.state.stealthed &&
+        this.renderer.isTileVisible(iu.x, iu.y) &&
+        Math.hypot(iu.x - w.tx, iu.y - w.ty) <= 0.75,
     );
     if (enemyUnit) {
       this.cb.send({ type: 'cmd_attack', unitIds, targetId: enemyUnit.state.id });
@@ -556,7 +585,7 @@ export class InputController {
 
     // 2. Enemy building hit -> attack
     const enemyBldg: BuildingState | undefined = snap.buildings.find(
-      (b) => b.ownerId !== pid && w.tx >= b.tx && w.tx <= b.tx + b.size && w.ty >= b.ty && w.ty <= b.ty + b.size,
+      (b) => b.ownerId !== pid && w.tx >= b.tx && w.tx < b.tx + b.size && w.ty >= b.ty && w.ty < b.ty + b.size,
     );
     if (enemyBldg) {
       this.cb.send({ type: 'cmd_attack', unitIds, targetId: enemyBldg.id });
@@ -575,9 +604,9 @@ export class InputController {
       return;
     }
 
-    // 3. Own building hit -> repair, staff resource building, or garrison
+    // 3. Own building hit -> repair, staff resource building, or garrison; healthy other buildings fall through to move
     const ownBldg = snap.buildings.find(
-      (b) => b.ownerId === pid && w.tx >= b.tx && w.tx <= b.tx + b.size && w.ty >= b.ty && w.ty <= b.ty + b.size,
+      (b) => b.ownerId === pid && w.tx >= b.tx && w.tx < b.tx + b.size && w.ty >= b.ty && w.ty < b.ty + b.size,
     );
     if (ownBldg) {
       const hasCitizenSelected = this.renderer.getInterpolatedUnits().some(
@@ -586,6 +615,7 @@ export class InputController {
       if (!ownBldg.built || ownBldg.hp < ownBldg.maxHp) {
         this.cb.send({ type: 'cmd_repair', unitIds, buildingId: ownBldg.id });
         this.cb.onSfx('build_start');
+        return;
       } else if (
         hasCitizenSelected &&
         (ownBldg.type === 'farm' || ownBldg.type === 'woodcutter' || ownBldg.type === 'mine' || ownBldg.type === 'oil_well')
@@ -600,11 +630,13 @@ export class InputController {
           ty: Math.floor(ownBldg.ty + ownBldg.size * 0.5),
         });
         this.cb.onSfx('move_order');
+        return;
       } else if (ownBldg.type === 'city' || ownBldg.type === 'fort') {
         this.cb.send({ type: 'cmd_garrison', unitIds, buildingId: ownBldg.id });
         this.cb.onSfx('move_order');
+        return;
       }
-      return;
+      // Healthy non-worksite, non-garrisonable own buildings fall through to step 5 (cmd_move).
     }
 
     // 4. Resource node hit -> gather (if citizen selected)
@@ -623,6 +655,19 @@ export class InputController {
       }
     }
 
+    // 4b. Water resource node hit -> Fishing Boat gather (Fish / Whale / Offshore Oil)
+    const hasFishingBoat = this.renderer.getInterpolatedUnits().some(
+      (iu) => unitIds.includes(iu.state.id) && iu.state.type === 'fishing_boat',
+    );
+    if (hasFishingBoat && snap.waterResources) {
+      const wn = snap.waterResources.find((n) => Math.hypot(n.x + 0.5 - w.tx, n.y + 0.5 - w.ty) <= 2.0);
+      if (wn) {
+        this.cb.send({ type: 'cmd_gather', unitIds, resource: wn.kind === 'oil' ? 'oil' : 'food', tx: wn.x, ty: wn.y });
+        this.cb.onSfx('move_order');
+        return;
+      }
+    }
+
     // 5. Move order
     this.cb.send({ type: 'cmd_move', unitIds, x: Math.max(0.5, Math.min(map.width - 0.5, w.tx)), y: Math.max(0.5, Math.min(map.height - 0.5, w.ty)) });
     this.cb.onSfx('move_order');
@@ -631,5 +676,42 @@ export class InputController {
   // Helper used by renderer if needed
   getTilePx() {
     return TILE_PX;
+  }
+
+  /**
+   * Missile targeting safety: cancel (instead of firing on ourselves) when the click/tap lands on one of
+   * our own buildings, or inside our own territory with no enemy unit/building within 3 tiles.
+   * Enemy units/buildings, enemy territory and neutral ground still launch normally.
+   */
+  private shouldCancelMissileTarget(tx: number, ty: number): boolean {
+    const pid = this.cb.getPlayerId();
+    const snap = this.renderer.getSnapshot();
+    if (!pid || !snap) return false;
+    const me = snap.players.find((p) => p.id === pid);
+    const allies = me?.allies ?? [];
+    const isEnemy = (ownerId: string) => ownerId !== pid && !allies.includes(ownerId);
+
+    const onOwnBuilding = snap.buildings.some(
+      (b) => b.ownerId === pid && tx >= b.tx && tx < b.tx + b.size && ty >= b.ty && ty < b.ty + b.size,
+    );
+    if (onOwnBuilding) return true;
+
+    const ix = Math.floor(tx);
+    const iy = Math.floor(ty);
+    if (ix < 0 || iy < 0 || ix >= MAP_WIDTH || iy >= MAP_HEIGHT) return false;
+    const inOwnTerritory = snap.territory[iy * MAP_WIDTH + ix] === pid;
+    if (!inOwnTerritory) return false;
+
+    const enemyUnitNear = snap.units.some(
+      (u) => isEnemy(u.ownerId) && !u.garrisonedIn && Math.hypot(u.x - tx, u.y - ty) <= 3,
+    );
+    if (enemyUnitNear) return false;
+    const enemyBuildingNear = snap.buildings.some((b) => {
+      if (!isEnemy(b.ownerId)) return false;
+      const dx = Math.max(b.tx - tx, 0, tx - (b.tx + b.size));
+      const dy = Math.max(b.ty - ty, 0, ty - (b.ty + b.size));
+      return Math.hypot(dx, dy) <= 3;
+    });
+    return !enemyBuildingNear;
   }
 }

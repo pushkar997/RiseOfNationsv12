@@ -105,6 +105,9 @@ export function App() {
   const handleServerEvent = useCallback((ev: GameEvent) => {
     const pid = playerIdRef.current;
     switch (ev.kind) {
+      case 'diplomacy':
+        if (ev.text && (ev.ownerId === pid || ev.targetId === pid)) showToast(ev.text);
+        break;
       case 'building_complete':
         if (ev.ownerId === pid) audioEngine.play('build_complete');
         break;
@@ -225,9 +228,9 @@ export function App() {
       },
       onBuildPreview: (issue, hint) => setBuildPreview((current) =>
         current.issue === issue && current.hint === hint ? current : { issue, hint }),
-      onTargetFired: () => setTargetActive(null),
+      onTargetFired: () => { activeSiloRef.current = null; setTargetActive(null); },
       onSfx: (k) => audioEngine.play(k),
-      onWarAction: () => audioEngine.setMood('WAR_ATTACK', 20),
+      onWarAction: () => audioEngine.setMood('WAR_ATTACK', 11),
       getActiveMissileSilo: () => activeSiloRef.current,
       onHandModeChange: (active) => setHandMode(active),
     });
@@ -322,14 +325,15 @@ export function App() {
     }
   };
 
-  const enterTargetMode = (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'attack_move' | 'move' | null, siloId?: string) => {
-    setTargetActive(kind);
+  const enterTargetMode = (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'patrol' | 'attack_move' | 'move' | null, siloId?: string) => {
+    const nextKind = kind && kind === targetActive && (siloId ?? null) === activeSiloRef.current ? null : kind;
+    setTargetActive(nextKind);
     setActiveBuildMode(null);
     setBuildPreview({ issue: null, hint: null });
-    activeSiloRef.current = siloId ?? null;
+    activeSiloRef.current = nextKind ? (siloId ?? null) : null;
     if (rendererRef.current) {
       rendererRef.current.buildMode = null;
-      rendererRef.current.targetMode = kind ? { kind, hoverX: 18, hoverY: 12 } : null;
+      rendererRef.current.targetMode = nextKind ? { kind: nextKind, hoverX: 18, hoverY: 12 } : null;
     }
   };
 
@@ -346,6 +350,17 @@ export function App() {
   };
 
   const me = snapshot?.players.find((p) => p.id === playerId);
+  const idleCitizenCursorRef = useRef(0);
+  const idleCitizens = (snapshot?.units ?? []).filter((u) => u.ownerId === playerId && u.type === 'citizen' && u.state === 'idle' && !u.garrisonedIn);
+  const handleSelectIdleCitizen = () => {
+    if (idleCitizens.length === 0) return;
+    const idx = idleCitizenCursorRef.current % idleCitizens.length;
+    idleCitizenCursorRef.current = idx + 1;
+    const chosen = idleCitizens[idx];
+    setSelectedBuildingId(null);
+    setSelectedUnitIds([chosen.id]);
+    rendererRef.current?.centerOnTile(chosen.x, chosen.y);
+  };
 
   if (!mapData || !snapshot || !me) {
     return (
@@ -371,6 +386,8 @@ export function App() {
         snapshot={snapshot}
         fps={fps}
         showFps={showFps}
+        idleCitizenCount={idleCitizens.length}
+        onSelectIdleCitizen={handleSelectIdleCitizen}
         onToggleFps={() => setShowFps((v) => !v)}
         onOpenTech={() => setTechOpen(true)}
         onOpenDiplomacy={() => setDiplomacyOpen(true)}
@@ -522,6 +539,7 @@ export function App() {
         selectedUnitIds={selectedUnitIds}
         selectedBuildingId={selectedBuildingId}
         activeBuildMode={activeBuildMode}
+        targetActive={targetActive}
         onEnterBuildMode={enterBuildMode}
         onEnterTargetMode={enterTargetMode}
         onOpenTech={() => setTechOpen(true)}
@@ -544,7 +562,9 @@ export function App() {
             <p className="text-sm text-stone-300">
               <strong>{snapshot.winner.playerName}</strong> won by{' '}
               <span className="text-amber-300 font-semibold">
-                {snapshot.winner.reason === 'capital'
+                {snapshot.winner.reason === 'armageddon'
+                  ? '☢ Nuclear Armageddon (All Nations Defeated)'
+                  : snapshot.winner.reason === 'capital'
                   ? 'Conquest (Capital Elimination)'
                   : snapshot.winner.reason === 'territory'
                   ? 'Territory Control (70%)'

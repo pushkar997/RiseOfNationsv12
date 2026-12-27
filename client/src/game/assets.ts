@@ -8,12 +8,14 @@ interface SpriteDescription {
 }
 
 type SpriteEntry = string | SpriteDescription;
-type EraEntries = SpriteEntry | Partial<Record<EraTier | 'default', SpriteEntry>>;
+type EraEntries = SpriteEntry | Partial<Record<EraTier | 'default' | 'information', SpriteEntry>>;
 
 interface AssetManifest {
   terrain?: Partial<Record<TerrainType, SpriteEntry>>;
   buildings?: Partial<Record<BuildingType, EraEntries>>;
   units?: Partial<Record<UnitType, EraEntries>>;
+  /** Map-site sprites (rare resources, merchant stall, ocean sites, ruins), keyed by sprite name. */
+  resources?: Record<string, SpriteEntry>;
 }
 
 export interface LoadedSprite {
@@ -41,7 +43,8 @@ function resolveAssetUrl(src: string): string | undefined {
 export class GameAssets {
   private terrainSprites = new Map<TerrainType, LoadedSprite>();
   private buildingSprites = new Map<BuildingType, Map<EraTier | 'default', LoadedSprite>>();
-  private unitSprites = new Map<UnitType, Map<EraTier | 'default', LoadedSprite>>();
+  private unitSprites = new Map<UnitType, Map<EraTier | 'default' | 'information', LoadedSprite>>();
+  private resourceSprites = new Map<string, LoadedSprite>();
   private loading: Promise<void> | null = null;
 
   load(): Promise<void> {
@@ -61,7 +64,7 @@ export class GameAssets {
     }
 
     const requests: Array<Promise<void>> = [];
-    const schedule = (scope: 'terrain' | 'building' | 'unit', type: string, tier: string, entry: SpriteEntry | undefined) => {
+    const schedule = (scope: 'terrain' | 'building' | 'unit' | 'resource', type: string, tier: string, entry: SpriteEntry | undefined) => {
       if (!entry) return;
       const description = normalizeDescription(entry);
       const url = resolveAssetUrl(description.src);
@@ -80,6 +83,8 @@ export class GameAssets {
               this.buildingSprites.set(buildingType, variants);
             }
             variants.set(tier as EraTier | 'default', sprite);
+          } else if (scope === 'resource') {
+            this.resourceSprites.set(type, sprite);
           } else {
             const unitType = type as UnitType;
             let variants = this.unitSprites.get(unitType);
@@ -87,7 +92,7 @@ export class GameAssets {
               variants = new Map();
               this.unitSprites.set(unitType, variants);
             }
-            variants.set(tier as EraTier | 'default', sprite);
+            variants.set(tier as EraTier | 'default' | 'information', sprite);
           }
           resolve();
         };
@@ -119,6 +124,9 @@ export class GameAssets {
         }
       }
     }
+    for (const [key, entry] of Object.entries(manifest.resources ?? {})) {
+      schedule('resource', key, 'default', entry);
+    }
     await Promise.all(requests);
   }
 
@@ -133,9 +141,19 @@ export class GameAssets {
   }
 
   getUnit(type: UnitType, age: AgeIndex): LoadedSprite | undefined {
-    const tier = eraTierForAge(age);
     const variants = this.unitSprites.get(type);
+    // Information Age (7) override, e.g. bomber "Orbital Wing"; falls back to the era sprite.
+    if (age >= 7) {
+      const info = variants?.get('information');
+      if (info) return info;
+    }
+    const tier = eraTierForAge(age);
     return variants?.get(tier) ?? variants?.get('default');
+  }
+
+  /** Map-site sprite from the manifest "resources" section, or undefined (caller draws its canvas fallback). */
+  getResource(key: string): LoadedSprite | undefined {
+    return this.resourceSprites.get(key);
   }
 }
 

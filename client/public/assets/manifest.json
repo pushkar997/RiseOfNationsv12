@@ -1,78 +1,561 @@
 {
   "terrain": {
-    "grass": { "src": "terrain/grass.webp", "scale": 1.0 },
-    "forest": { "src": "terrain/forest.webp", "scale": 1.15 },
-    "mountain": { "src": "terrain/mountain.webp", "scale": 1.15 }
+    "grass": {
+      "src": "terrain/grass.webp",
+      "scale": 1
+    },
+    "forest": {
+      "src": "terrain/forest.webp",
+      "scale": 1.15
+    },
+    "mountain": {
+      "src": "terrain/mountain.webp",
+      "scale": 1.15
+    }
   },
   "buildings": {
     "city": {
-      "default": { "src": "buildings/city_ancient.webp", "scale": 1.18 },
-      "ancient-medieval": { "src": "buildings/city_ancient.webp", "scale": 1.18 }
+      "default": {
+        "src": "buildings/city_ancient.webp",
+        "scale": 1.18
+      },
+      "ancient-medieval": {
+        "src": "buildings/city_ancient.webp",
+        "scale": 1.18
+      },
+      "gunpowder-enlightenment": {
+        "src": "buildings/city_gunpowder.webp",
+        "scale": 1.18
+      },
+      "industrial-modern": {
+        "src": "buildings/city_modern.webp",
+        "scale": 1.18
+      }
     },
     "barracks": {
-      "default": { "src": "buildings/barracks_ancient.webp", "scale": 1.25 },
-      "ancient-medieval": { "src": "buildings/barracks_ancient.webp", "scale": 1.25 }
+      "default": {
+        "src": "buildings/barracks_ancient.webp",
+        "scale": 1.25
+      },
+      "ancient-medieval": {
+        "src": "buildings/barracks_ancient.webp",
+        "scale": 1.25
+      },
+      "gunpowder-enlightenment": {
+        "src": "buildings/barracks_gunpowder.webp",
+        "scale": 1.25
+      },
+      "industrial-modern": {
+        "src": "buildings/barracks_modern.webp",
+        "scale": 1.25
+      }
     },
     "market": {
-      "default": { "src": "buildings/market_ancient.webp", "scale": 1.22 },
-      "ancient-medieval": { "src": "buildings/market_ancient.webp", "scale": 1.22 }
+      "default": {
+        "src": "buildings/market_ancient.webp",
+        "scale": 1.22
+      },
+      "ancient-medieval": {
+        "src": "buildings/market_ancient.webp",
+        "scale": 1.22
+      },
+      "gunpowder-enlightenment": {
+        "src": "buildings/market_gunpowder.webp",
+        "scale": 1.22
+      },
+      "industrial-modern": {
+        "src": "buildings/market_modern.webp",
+        "scale": 1.22
+      }
     },
     "farm": {
-      "default": { "src": "buildings/farm_ancient.webp", "scale": 1.15 },
-      "ancient-medieval": { "src": "buildings/farm_ancient.webp", "scale": 1.15 }
+      "default": {
+        "src": "buildings/farm_ancient.webp",
+        "scale": 1.15
+      },
+      "ancient-medieval": {
+        "src": "buildings/farm_ancient.webp",
+        "scale": 1.15
+      }
     },
     "temple": {
-      "default": { "src": "buildings/temple_ancient.webp", "scale": 1.22 },
-      "ancient-medieval": { "src": "buildings/temple_ancient.webp", "scale": 1.22 }
+      "default": {
+        "src": "buildings/temple_ancient.webp",
+        "scale": 1.22
+      },
+      "ancient-medieval": {
+        "src": "buildings/temple_ancient.webp",
+        "scale": 1.22
+      }
     },
     "library": {
-      "default": { "src": "buildings/library_ancient.webp", "scale": 1.25 },
-      "ancient-medieval": { "src": "buildings/library_ancient.webp", "scale": 1.25 }
+      "default": {
+        "src": "buildings/library_ancient.webp",
+        "scale": 1.25
+      },
+      "ancient-medieval": {
+        "src": "buildings/library_ancient.webp",
+        "scale": 1.25
+      },
+      "gunpowder-enlightenment": {
+        "src": "buildings/library_gunpowder.webp",
+        "scale": 1.25
+      },
+      "industrial-modern": {
+        "src": "buildings/library_modern.webp",
+        "scale": 1.25
+      }
     },
     "tower": {
-      "default": { "src": "buildings/tower_ancient.webp", "scale": 1.2 },
-      "ancient-medieval": { "src": "buildings/tower_ancient.webp", "scale": 1.2 }
+      "default": {
+        "src": "buildings/tower_ancient.webp",
+        "scale": 1.2
+      },
+      "ancient-medieval": {
+        "src": "buildings/tower_ancient.webp",
+        "scale": 1.2
+      },
+      "gunpowder-enlightenment": {
+        "src": "buildings/tower_gunpowder.webp",
+        "scale": 1.2
+      },
+      "industrial-modern": {
+        "src": "buildings/tower_modern.webp",
+        "scale": 1.2
+      }
     },
     "woodcutter": {
-      "default": { "src": "buildings/woodcutter_ancient.webp", "scale": 1.18 },
-      "ancient-medieval": { "src": "buildings/woodcutter_ancient.webp", "scale": 1.18 }
+      "default": {
+        "src": "buildings/woodcutter_ancient.webp",
+        "scale": 1.18
+      },
+      "ancient-medieval": {
+        "src": "buildings/woodcutter_ancient.webp",
+        "scale": 1.18
+      }
     },
     "granary": {
-      "default": { "src": "buildings/granary_ancient.webp", "scale": 1.18 },
-      "ancient-medieval": { "src": "buildings/granary_ancient.webp", "scale": 1.18 }
+      "default": {
+        "src": "buildings/granary_ancient.webp",
+        "scale": 1.18
+      },
+      "ancient-medieval": {
+        "src": "buildings/granary_ancient.webp",
+        "scale": 1.18
+      }
     },
     "dock": {
-      "default": { "src": "buildings/dock_ancient.webp", "scale": 1.2 },
-      "ancient-medieval": { "src": "buildings/dock_ancient.webp", "scale": 1.2 }
+      "default": {
+        "src": "buildings/dock_ancient.webp",
+        "scale": 1.2
+      },
+      "ancient-medieval": {
+        "src": "buildings/dock_ancient.webp",
+        "scale": 1.2
+      },
+      "gunpowder-enlightenment": {
+        "src": "buildings/dock_gunpowder.webp",
+        "scale": 1.2
+      },
+      "industrial-modern": {
+        "src": "buildings/dock_modern.webp",
+        "scale": 1.2
+      }
+    },
+    "stable": {
+      "default": {
+        "src": "buildings/stable_ancient.webp",
+        "scale": 1.25
+      },
+      "ancient-medieval": {
+        "src": "buildings/stable_ancient.webp",
+        "scale": 1.25
+      },
+      "industrial-modern": {
+        "src": "buildings/stable_industrial.webp",
+        "scale": 1.25
+      }
+    },
+    "siege_factory": {
+      "default": {
+        "src": "buildings/siege_factory_ancient.webp",
+        "scale": 1.25
+      },
+      "ancient-medieval": {
+        "src": "buildings/siege_factory_ancient.webp",
+        "scale": 1.25
+      },
+      "industrial-modern": {
+        "src": "buildings/siege_factory_industrial.webp",
+        "scale": 1.25
+      }
+    },
+    "missile_silo": {
+      "default": {
+        "src": "buildings/missile_silo.webp",
+        "scale": 1.22
+      },
+      "industrial-modern": {
+        "src": "buildings/missile_silo.webp",
+        "scale": 1.22
+      }
+    },
+    "airbase": {
+      "default": {
+        "src": "buildings/airbase_industrial.webp",
+        "scale": 1.28
+      },
+      "industrial-modern": {
+        "src": "buildings/airbase_industrial.webp",
+        "scale": 1.28
+      }
+    },
+    "fort": {
+      "default": {
+        "src": "buildings/fort_ancient.webp",
+        "scale": 1.22
+      },
+      "ancient-medieval": {
+        "src": "buildings/fort_ancient.webp",
+        "scale": 1.22
+      },
+      "gunpowder-enlightenment": {
+        "src": "buildings/fort_gunpowder.webp",
+        "scale": 1.22
+      },
+      "industrial-modern": {
+        "src": "buildings/fort_modern.webp",
+        "scale": 1.22
+      }
+    },
+    "mine": {
+      "default": {
+        "src": "buildings/mine.webp",
+        "scale": 1.18
+      }
+    },
+    "oil_well": {
+      "default": {
+        "src": "buildings/oil_well.webp",
+        "scale": 1.18
+      }
+    },
+    "lumber_mill": {
+      "default": {
+        "src": "buildings/lumber_mill.webp",
+        "scale": 1.2
+      }
+    },
+    "smelter": {
+      "default": {
+        "src": "buildings/smelter.webp",
+        "scale": 1.2
+      }
+    },
+    "refinery": {
+      "default": {
+        "src": "buildings/refinery.webp",
+        "scale": 1.22
+      }
+    },
+    "university": {
+      "default": {
+        "src": "buildings/university.webp",
+        "scale": 1.25
+      }
+    },
+    "wonder": {
+      "default": {
+        "src": "buildings/wonder.webp",
+        "scale": 1.3
+      }
     }
   },
   "units": {
     "citizen": {
-      "default": { "src": "units/citizen.webp", "scale": 0.9 }
+      "default": {
+        "src": "units/citizen.webp",
+        "scale": 0.76
+      }
     },
     "scout": {
-      "default": { "src": "units/scout.webp", "scale": 0.95 }
+      "default": {
+        "src": "units/scout.webp",
+        "scale": 0.95
+      },
+      "industrial-modern": {
+        "src": "units/scout_modern.webp",
+        "scale": 1.12
+      }
     },
     "light_infantry": {
-      "default": { "src": "units/light_infantry.webp", "scale": 0.98 }
+      "default": {
+        "src": "units/light_infantry.webp",
+        "scale": 0.98
+      },
+      "industrial-modern": {
+        "src": "units/light_infantry_industrial.webp",
+        "scale": 0.98
+      }
     },
     "heavy_infantry": {
-      "default": { "src": "units/heavy_infantry.webp", "scale": 1.0 }
+      "default": {
+        "src": "units/heavy_infantry.webp",
+        "scale": 1
+      },
+      "industrial-modern": {
+        "src": "units/heavy_infantry_industrial.webp",
+        "scale": 1
+      }
     },
     "ranged": {
-      "default": { "src": "units/ranged.webp", "scale": 0.95 }
+      "default": {
+        "src": "units/ranged.webp",
+        "scale": 0.95
+      },
+      "industrial-modern": {
+        "src": "units/ranged_industrial.webp",
+        "scale": 0.95
+      }
     },
     "cavalry": {
-      "default": { "src": "units/cavalry.webp", "scale": 1.15 }
+      "default": {
+        "src": "units/cavalry.webp",
+        "scale": 1.15
+      },
+      "industrial-modern": {
+        "src": "units/cavalry_industrial.webp",
+        "scale": 1.18
+      }
     },
     "caravan": {
-      "default": { "src": "units/caravan.webp", "scale": 1.2 }
+      "default": {
+        "src": "units/caravan.webp",
+        "scale": 1.2
+      },
+      "industrial-modern": {
+        "src": "units/caravan_modern.webp",
+        "scale": 1.22
+      }
     },
     "warship": {
-      "default": { "src": "units/warship.webp", "scale": 1.35 }
+      "default": {
+        "src": "units/warship.webp",
+        "scale": 1.35
+      },
+      "industrial-modern": {
+        "src": "units/warship_modern.webp",
+        "scale": 1.38
+      }
     },
     "transport_ship": {
-      "default": { "src": "units/transport_ship.webp", "scale": 1.3 }
+      "default": {
+        "src": "units/transport_ship.webp",
+        "scale": 1.3
+      },
+      "industrial-modern": {
+        "src": "units/transport_ship_modern.webp",
+        "scale": 1.32
+      }
+    },
+    "siege": {
+      "default": {
+        "src": "units/siege_industrial.webp",
+        "scale": 1.2
+      },
+      "industrial-modern": {
+        "src": "units/siege_industrial.webp",
+        "scale": 1.2
+      },
+      "ancient-medieval": {
+        "src": "units/siege_ancient.webp",
+        "scale": 1.18
+      },
+      "gunpowder-enlightenment": {
+        "src": "units/siege_gunpowder.webp",
+        "scale": 1.15
+      }
+    },
+    "anti_air": {
+      "default": {
+        "src": "units/anti_air_industrial.webp",
+        "scale": 1.15
+      },
+      "industrial-modern": {
+        "src": "units/anti_air_industrial.webp",
+        "scale": 1.15
+      }
+    },
+    "fighter": {
+      "gunpowder-enlightenment": {
+        "src": "units/biplane.webp",
+        "scale": 1.2
+      },
+      "default": {
+        "src": "units/fighter_modern.webp",
+        "scale": 1.25
+      },
+      "industrial-modern": {
+        "src": "units/fighter_info.webp",
+        "scale": 1.25
+      }
+    },
+    "bomber": {
+      "default": {
+        "src": "units/bomber_modern.webp",
+        "scale": 1.38
+      },
+      "industrial-modern": {
+        "src": "units/bomber_modern.webp",
+        "scale": 1.38
+      },
+      "information": {
+        "src": "units/bomber_info.webp",
+        "scale": 1.38
+      }
+    },
+    "light_ship": {
+      "default": {
+        "src": "units/light_ship_ancient.webp",
+        "scale": 1.3
+      },
+      "ancient-medieval": {
+        "src": "units/light_ship_ancient.webp",
+        "scale": 1.3
+      },
+      "gunpowder-enlightenment": {
+        "src": "units/light_ship_gunpowder.webp",
+        "scale": 1.3
+      },
+      "industrial-modern": {
+        "src": "units/light_ship_modern.webp",
+        "scale": 1.3
+      }
+    },
+    "bombard_ship": {
+      "default": {
+        "src": "units/bombard_ship_ancient.webp",
+        "scale": 1.35
+      },
+      "ancient-medieval": {
+        "src": "units/bombard_ship_ancient.webp",
+        "scale": 1.35
+      },
+      "gunpowder-enlightenment": {
+        "src": "units/bombard_ship_gunpowder.webp",
+        "scale": 1.35
+      },
+      "industrial-modern": {
+        "src": "units/bombard_ship_modern.webp",
+        "scale": 1.38
+      }
+    },
+    "submarine": {
+      "default": {
+        "src": "units/submarine.webp",
+        "scale": 1.28
+      },
+      "industrial-modern": {
+        "src": "units/submarine.webp",
+        "scale": 1.28
+      }
+    },
+    "light_cavalry": {
+      "default": {
+        "src": "units/light_cavalry_ancient.webp",
+        "scale": 1.12
+      },
+      "ancient-medieval": {
+        "src": "units/light_cavalry_ancient.webp",
+        "scale": 1.12
+      },
+      "industrial-modern": {
+        "src": "units/light_cavalry_industrial.webp",
+        "scale": 1.15
+      }
+    },
+    "supply_wagon": {
+      "default": {
+        "src": "units/supply_wagon.webp",
+        "scale": 1.18
+      },
+      "industrial-modern": {
+        "src": "units/supply_wagon_modern.webp",
+        "scale": 1.2
+      }
+    },
+    "general": {
+      "default": {
+        "src": "units/general.webp",
+        "scale": 1.08
+      },
+      "industrial-modern": {
+        "src": "units/general_modern.webp",
+        "scale": 1.12
+      }
+    },
+    "spy": {
+      "default": {
+        "src": "units/spy.webp",
+        "scale": 0.95
+      }
+    },
+    "scholar": {
+      "default": {
+        "src": "units/scholar.webp",
+        "scale": 0.95
+      }
+    },
+    "helicopter": {
+      "default": {
+        "src": "units/helicopter.webp",
+        "scale": 1.28
+      },
+      "industrial-modern": {
+        "src": "units/helicopter.webp",
+        "scale": 1.28
+      }
+    },
+    "recon_plane": {
+      "default": {
+        "src": "units/recon_plane.webp",
+        "scale": 1.25
+      },
+      "industrial-modern": {
+        "src": "units/recon_plane.webp",
+        "scale": 1.25
+      }
+    },
+    "fishing_boat": {
+      "default": {
+        "src": "units/fishing_boat.webp",
+        "scale": 1.15
+      }
+    },
+    "aircraft_carrier": {
+      "default": {
+        "src": "units/aircraft_carrier.webp",
+        "scale": 1.48
+      },
+      "industrial-modern": {
+        "src": "units/aircraft_carrier.webp",
+        "scale": 1.48
+      }
+    },
+    "merchant": {
+      "default": {
+        "src": "units/merchant.webp",
+        "scale": 1.1
+      }
     }
+  },
+  "resources": {
+    "rare_gems": { "src": "resources/rare_gems.webp", "scale": 1 },
+    "rare_spices": { "src": "resources/rare_spices.webp", "scale": 1 },
+    "rare_silk": { "src": "resources/rare_silk.webp", "scale": 1 },
+    "rare_dyes": { "src": "resources/rare_dyes.webp", "scale": 1 },
+    "rare_furs": { "src": "resources/rare_furs.webp", "scale": 1 },
+    "rare_salt": { "src": "resources/rare_salt.webp", "scale": 1 },
+    "merchant_oasis_stall": { "src": "resources/merchant_oasis_stall.webp", "scale": 1 }
   }
 }

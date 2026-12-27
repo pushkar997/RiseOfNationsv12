@@ -176,11 +176,13 @@ function startGameInRoom(room: Room) {
   );
 
   const fullSnap = room.sim.getSnapshot(true);
-  broadcast(room, {
-    type: 'game_start',
-    mapData: room.sim.mapData,
-    snapshot: fullSnap,
-  });
+  for (const [pid, ws] of room.sockets.entries()) {
+    send(ws, {
+      type: 'game_start',
+      mapData: room.sim.mapData,
+      snapshot: room.sim.filterSnapshotForPlayer(fullSnap, pid),
+    });
+  }
 
   room.tickInterval = setInterval(() => {
     if (!room.sim) return;
@@ -190,7 +192,9 @@ function startGameInRoom(room: Room) {
     if (snap.phase === 'ended' && room.phase === 'playing') {
       room.phase = 'ended';
     }
-    broadcast(room, { type: 'snapshot', snapshot: snap });
+    for (const [pid, ws] of room.sockets.entries()) {
+      send(ws, { type: 'snapshot', snapshot: room.sim.filterSnapshotForPlayer(snap, pid) });
+    }
     if (room.phase === 'ended' && room.tickInterval) {
       clearInterval(room.tickInterval);
       room.tickInterval = null;
@@ -217,7 +221,7 @@ function handleMessage(ws: WebSocket, raw: string) {
     const reconnectToken = crypto.randomBytes(12).toString('hex');
     const settings: LobbySettings = {
       mapId: msg.settings?.mapId ?? 'river_crossing',
-      pacing: msg.settings?.pacing ?? 'blitz',
+      pacing: msg.settings?.pacing ?? 'standard',
       wonderVictory: msg.settings?.wonderVictory ?? true,
       maxPlayers: msg.settings?.maxPlayers ?? 4,
     };
@@ -282,7 +286,7 @@ function handleMessage(ws: WebSocket, raw: string) {
         if (room.phase === 'lobby') {
           broadcast(room, { type: 'lobby_state', lobby: getLobbyState(room) });
         } else if (room.sim) {
-          send(ws, { type: 'game_start', mapData: room.sim.mapData, snapshot: room.sim.getSnapshot(true) });
+          send(ws, { type: 'game_start', mapData: room.sim.mapData, snapshot: room.sim.getSnapshot(true, { preserveQueues: true, viewerId: playerId }) });
         }
         return;
       }
@@ -387,7 +391,7 @@ function handleMessage(ws: WebSocket, raw: string) {
   }
 
   if (msg.type === 'request_full_sync' && room.sim) {
-    send(ws, { type: 'snapshot', snapshot: room.sim.getSnapshot(true), full: true });
+    send(ws, { type: 'snapshot', snapshot: room.sim.getSnapshot(true, { preserveQueues: true, viewerId: sess.playerId }), full: true });
     return;
   }
 

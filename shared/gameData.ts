@@ -7,7 +7,12 @@ import type {
   MapTileNode,
   NationId,
   PartialResourceBag,
+  RareResourceKind,
+  AncientRuin,
+  RareResourceSite,
   ResourceId,
+  WaterResourceKind,
+  WaterResourceNode,
   TerrainType,
   TradeResourceId,
   UnitType,
@@ -33,7 +38,11 @@ export const MAX_SCHOLARS_PER_UNIVERSITY = 7;
 // - DEV_FREEZE_BOTS: pauses AI bots so you can test calmly without getting rushed.
 // Flip both to false before merging into main for balanced LAN play.
 export const DEV_FREE_FAST_UPGRADES = true;
-export const DEV_FREEZE_BOTS = true;
+// - DEV_FREE_CREATION: waives resource checks/deductions for ALL creation paths (training every unit,
+//   buildings, research, age-ups, and Cruise/Nuclear missile launches) for every player.
+//   Market buy/sell prices and UI cost labels stay normal for reference.
+export const DEV_FREE_CREATION = true;
+export const DEV_FREEZE_BOTS = false;
 
 export const RESOURCE_IDS: ResourceId[] = ['food', 'timber', 'metal', 'oil', 'wealth', 'knowledge'];
 export const TRADE_RESOURCES: TradeResourceId[] = ['food', 'timber', 'metal', 'oil'];
@@ -520,11 +529,11 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     attackRate: 0,
     vision: 4,
     popBonus: 0,
-    trains: ['caravan'],
-    specialTechs: [],
+    trains: ['caravan', 'merchant'],
+    specialTechs: ['market_barter_1', 'market_coinage_2', 'market_banking_3', 'market_globalization_4'],
     economic: true,
     maxGarrison: 0,
-    description: '+10 Wealth/30s. Trains Caravans & unlocks resource trading.',
+    description: '+10 Wealth/30s. Trains Caravans & Merchants, unlocks resource trading. Market research improves trade.',
   },
   library: {
     type: 'library',
@@ -584,10 +593,10 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     vision: 4,
     popBonus: 2,
     trains: ['scout', 'light_infantry', 'heavy_infantry', 'ranged'],
-    specialTechs: [],
+    specialTechs: ['barracks_drill_1', 'barracks_rifling_2', 'barracks_armor_3'],
     economic: false,
     maxGarrison: 0,
-    description: 'Trains Scouts, Infantry, and Ranged units.',
+    description: 'Trains Scouts, Infantry, and Ranged units. Researches infantry upgrades.',
   },
   stable: {
     type: 'stable',
@@ -605,11 +614,11 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     attackRate: 0,
     vision: 4,
     popBonus: 2,
-    trains: ['cavalry'],
-    specialTechs: [],
+    trains: ['light_cavalry', 'cavalry'],
+    specialTechs: ['stable_stirrups_1', 'stable_mech_2', 'stable_reactive_3'],
     economic: false,
     maxGarrison: 0,
-    description: 'Trains Cavalry (upgrades to Armored Cars & Tanks in Industrial+).',
+    description: 'Trains Light & Heavy Cavalry (upgrades to Armored Cars, Light Tanks & MBTs in Industrial+).',
   },
   siege_factory: {
     type: 'siege_factory',
@@ -627,10 +636,10 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     vision: 4,
     popBonus: 2,
     trains: ['siege', 'anti_air', 'supply_wagon'],
-    specialTechs: [],
+    specialTechs: ['siege_barrels_1', 'siege_ballistics_2'],
     economic: false,
     maxGarrison: 0,
-    description: 'Builds Artillery/Siege, Anti-Air defenses & Supply Wagons.',
+    description: 'Builds Artillery/Siege, Anti-Air defenses & Supply Wagons. Researches artillery upgrades.',
   },
   tower: {
     type: 'tower',
@@ -668,11 +677,11 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     attackRate: 1.25,
     vision: 7,
     popBonus: 4,
-    trains: [],
+    trains: ['general', 'spy'],
     specialTechs: ['fortification_1', 'bombardment_2', 'strategic_reserves_3', 'strategy_1', 'strategy_2'],
     economic: false,
     maxGarrison: 8,
-    description: 'Heavy garrisonable stronghold protecting borders & chokepoints.',
+    description: 'Heavy garrisonable stronghold protecting borders. Trains Generals & Spies.',
   },
   dock: {
     type: 'dock',
@@ -689,11 +698,11 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     attackRate: 0,
     vision: 6,
     popBonus: 2,
-    trains: ['light_ship', 'warship', 'bombard_ship', 'submarine', 'transport_ship'],
+    trains: ['fishing_boat', 'light_ship', 'warship', 'bombard_ship', 'submarine', 'aircraft_carrier', 'transport_ship'],
     specialTechs: ['navigation_1', 'shipwright_2', 'armada_3'],
     economic: true,
     maxGarrison: 0,
-    description: 'Coastal port adjacent to water. Trains Light Ships, Warships, Bombardment Ships, Submarines & Transports.',
+    description: 'Coastal port adjacent to water. Trains Fishing Boats, Warships, Submarines, Aircraft Carriers & Transports.',
   },
   airbase: {
     type: 'airbase',
@@ -710,11 +719,11 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     attackRate: 0,
     vision: 8,
     popBonus: 2,
-    trains: ['fighter', 'bomber'],
-    specialTechs: [],
+    trains: ['fighter', 'bomber', 'helicopter', 'recon_plane'],
+    specialTechs: ['air_logistics_1', 'air_fuel_2', 'air_radar_3', 'air_composite_4'],
     economic: false,
     maxGarrison: 4,
-    description: 'Builds Fighters & Bombers for rapid point-to-point air strikes.',
+    description: 'Hangar for 4 aircraft (+1 with Air Logistics). Builds Fighters, Bombers, Helicopters & Recon Planes.',
   },
   missile_silo: {
     type: 'missile_silo',
@@ -805,6 +814,7 @@ export const UNITS: Record<UnitType, UnitDef> = {
   caravan: {
     type: 'caravan',
     name: 'Caravan',
+    ageNames: { 0: 'Caravan', 3: 'Trade Wagon', 5: 'Cargo Truck', 6: 'Freight Convoy', 7: 'Logistics Hauler' },
     minAge: 0,
     cost: { food: 10, timber: 30 }, // base, ramps +10F/+5T per built caravan
     maxHp: 90,
@@ -818,6 +828,23 @@ export const UNITS: Record<UnitType, UnitDef> = {
     counters: {},
     isCombat: false,
     description: 'Loops between cities generating Wealth & painting roads. Plunder: 50W.',
+  },
+  merchant: {
+    type: 'merchant',
+    name: 'Merchant',
+    minAge: 0,
+    cost: { wealth: 50, food: 20 },
+    maxHp: 60,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    speed: 1.55,
+    vision: 4,
+    trainTime: 9,
+    popCost: 1,
+    counters: {},
+    isCombat: false,
+    description: 'Send to a Rare Resource to trade it for Wealth plus a bonus of that resource. Right-click a Rare Resource to assign.',
   },
   scholar: {
     type: 'scholar',
@@ -839,19 +866,20 @@ export const UNITS: Record<UnitType, UnitDef> = {
   scout: {
     type: 'scout',
     name: 'Scout',
+    ageNames: { 0: 'Scout', 1: 'Scout', 2: 'Explorer', 3: 'Explorer', 4: 'Ranger', 5: 'Commando', 6: 'Special Forces', 7: 'Recon Drone' },
     minAge: 0,
     cost: { food: 25, timber: 10 },
-    maxHp: 60,
-    attack: 4,
-    range: 0.7,
-    attackRate: 1.2,
+    maxHp: 65,
+    attack: 5,
+    range: 0.8,
+    attackRate: 1.15,
     speed: 3.0,
     vision: 8,
     trainTime: 5,
     popCost: 1,
-    counters: {},
+    counters: { spy: 2.0 },
     isCombat: true,
-    description: 'Fast explorer with wide sight range.',
+    description: 'Fast explorer with scaling sight range across ages. Detects Spies & supports Auto-Explore.',
   },
   light_infantry: {
     type: 'light_infantry',
@@ -885,9 +913,9 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 4.5,
     trainTime: 8,
     popCost: 1,
-    counters: { cavalry: 1.9 },
+    counters: { cavalry: 1.9, light_cavalry: 1.6 },
     isCombat: true,
-    description: 'Armored anti-Cavalry specialist.',
+    description: 'Armored anti-Cavalry & anti-Tank specialist.',
   },
   ranged: {
     type: 'ranged',
@@ -907,23 +935,41 @@ export const UNITS: Record<UnitType, UnitDef> = {
     isCombat: true,
     description: 'Ranged skirmisher. Strong against infantry in formation.',
   },
+  light_cavalry: {
+    type: 'light_cavalry',
+    name: 'Light Cavalry',
+    ageNames: { 0: 'Raider', 1: 'Horse Archer', 2: 'Hussar', 3: 'Dragoon', 4: 'Carbineer', 5: 'Armored Car', 6: 'Light Tank', 7: 'Recon Mech' },
+    minAge: 1,
+    cost: { food: 50, timber: 25, metal: 20 },
+    maxHp: 135,
+    attack: 14,
+    range: 2.8,
+    attackRate: 1.05,
+    speed: 3.25,
+    vision: 6.5,
+    trainTime: 8,
+    popCost: 1,
+    counters: { ranged: 1.85, siege: 1.9, caravan: 2.0, scout: 1.5 },
+    isCombat: true,
+    description: 'Fast mobile flanker & skirmisher; upgrades to Armored Car, Light Tank & Recon Mech.',
+  },
   cavalry: {
     type: 'cavalry',
-    name: 'Cavalry',
-    ageNames: { 1: 'Light Cavalry', 2: 'Knight', 3: 'Cuirassier', 4: 'Dragoon', 5: 'Tank', 6: 'Main Battle Tank', 7: 'Hover Tank' },
+    name: 'Heavy Cavalry',
+    ageNames: { 0: 'Heavy Cavalry', 1: 'Heavy Cavalry', 2: 'Knight', 3: 'Cuirassier', 4: 'Lancer', 5: 'Tank', 6: 'Main Battle Tank', 7: 'Hover Tank' },
     minAge: 1,
-    cost: { food: 65, metal: 40 },
-    maxHp: 185,
-    attack: 18,
-    range: 0.95,
+    cost: { food: 65, metal: 45 },
+    maxHp: 195,
+    attack: 19,
+    range: 1.1,
     attackRate: 1.15,
-    speed: 2.75,
+    speed: 2.7,
     vision: 5.5,
     trainTime: 10,
     popCost: 2,
-    counters: { ranged: 1.7, siege: 1.8, caravan: 1.8 },
+    counters: { ranged: 1.7, siege: 1.8, caravan: 1.8, light_infantry: 1.25 },
     isCombat: true,
-    description: 'Fast flanker; becomes Tank in Industrial Age. Raids ranged & siege.',
+    description: 'Armored shock unit; becomes Tank, Main Battle Tank & Hover Tank in Industrial+.',
   },
   siege: {
     type: 'siege',
@@ -962,6 +1008,42 @@ export const UNITS: Record<UnitType, UnitDef> = {
     isCombat: false,
     description: 'Negates enemy territory attrition within a 4.5-tile radius.',
   },
+  general: {
+    type: 'general',
+    name: 'General',
+    ageNames: { 0: 'General', 1: 'General', 2: 'General', 3: 'Field Marshal', 4: 'Brigadier', 5: 'Commander', 6: 'General', 7: 'Tactical AI' },
+    minAge: 2,
+    cost: { food: 70, wealth: 90, knowledge: 30 },
+    maxHp: 210,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    speed: 2.35,
+    vision: 7.5,
+    trainTime: 12,
+    popCost: 1,
+    counters: {},
+    isCombat: false,
+    description: 'Command officer. Grants +15% attack, defense & speed aura to friendly military units within 5 tiles.',
+  },
+  spy: {
+    type: 'spy',
+    name: 'Spy',
+    ageNames: { 0: 'Spy', 1: 'Spy', 2: 'Spy', 3: 'Informer', 4: 'Secret Agent', 5: 'Saboteur', 6: 'Operative', 7: 'Cyber Ghost' },
+    minAge: 2,
+    cost: { food: 45, wealth: 85, knowledge: 25 },
+    maxHp: 95,
+    attack: 22,
+    range: 1.2,
+    attackRate: 1.4,
+    speed: 2.95,
+    vision: 10,
+    trainTime: 10,
+    popCost: 1,
+    counters: { general: 2.5, spy: 2.2, siege: 1.8, building: 2.4 },
+    isCombat: true,
+    description: 'Stealth infiltrator with wide sight range. Invisible until close; sabotages buildings & eliminates Spies/Generals.',
+  },
   anti_air: {
     type: 'anti_air',
     name: 'Anti-Air',
@@ -995,10 +1077,10 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 9,
     trainTime: 12,
     popCost: 2,
-    counters: { fighter: 1.8, bomber: 2.0 },
+    counters: { fighter: 1.9, bomber: 2.4 },
     isCombat: true,
     isFlying: true,
-    description: 'Fast air superiority strike aircraft.',
+    description: 'Air superiority interceptor. Dogfights enemy aircraft, escorts friendly Bombers & strafes ground.',
   },
   bomber: {
     type: 'bomber',
@@ -1014,11 +1096,69 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 8,
     trainTime: 15,
     popCost: 2,
-    counters: { building: 2.2 },
+    counters: { building: 2.2, siege: 1.6, heavy_infantry: 1.4, light_infantry: 1.4 },
     isCombat: true,
     isFlying: true,
-    splashRadius: 1.6,
-    description: 'Heavy air strike against enemy buildings and massed troops.',
+    splashRadius: 2.0,
+    description: 'Heavy strategic bomber. Flies carpet-bombing runs vs buildings & formations, then RTBs to rearm.',
+  },
+  helicopter: {
+    type: 'helicopter',
+    name: 'Attack Helicopter',
+    ageNames: { 6: 'Attack Helicopter', 7: 'Stealth Gunship' },
+    minAge: 6,
+    cost: { metal: 95, oil: 75, wealth: 50 },
+    maxHp: 210,
+    attack: 30,
+    range: 5.0,
+    attackRate: 1.0,
+    speed: 3.9,
+    vision: 8.5,
+    trainTime: 11,
+    popCost: 2,
+    counters: { cavalry: 1.9, light_cavalry: 1.7, heavy_infantry: 1.5, light_infantry: 1.4, siege: 1.8 },
+    isCombat: true,
+    isFlying: true,
+    canTargetAir: true,
+    description: 'Hovering gunship — no runway or fuel return needed. Shreds armor & infantry.',
+  },
+  recon_plane: {
+    type: 'recon_plane',
+    name: 'Recon Plane',
+    ageNames: { 5: 'Recon Biplane', 6: 'Spy Plane', 7: 'Recon Drone' },
+    minAge: 5,
+    cost: { metal: 55, oil: 45, wealth: 35 },
+    maxHp: 130,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    speed: 5.6,
+    vision: 13,
+    trainTime: 8,
+    popCost: 1,
+    counters: {},
+    isCombat: false,
+    isFlying: true,
+    description: 'Unarmed long-range reconnaissance aircraft. Huge sight radius & detects stealthed units/subs.',
+  },
+  fishing_boat: {
+    type: 'fishing_boat',
+    name: 'Fishing Boat',
+    ageNames: { 0: 'Fishing Boat', 2: 'Fishing Ketch', 4: 'Trawler', 6: 'Factory Trawler' },
+    minAge: 0,
+    cost: { timber: 55 },
+    maxHp: 90,
+    attack: 0,
+    range: 0,
+    attackRate: 0,
+    speed: 2.1,
+    vision: 6,
+    trainTime: 8,
+    popCost: 1,
+    counters: {},
+    isCombat: false,
+    isNaval: true,
+    description: 'Gathers Food from Fish schools and Food + Wealth from Whales.',
   },
   light_ship: {
     type: 'light_ship',
@@ -1034,7 +1174,7 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 8.5,
     trainTime: 9,
     popCost: 1,
-    counters: { submarine: 1.9, transport_ship: 1.6, light_ship: 1.2, fighter: 1.35, bomber: 1.5 },
+    counters: { warship: 1.35, submarine: 1.9, transport_ship: 1.6, light_ship: 1.2, fighter: 1.35, bomber: 1.5 },
     isCombat: true,
     isNaval: true,
     canTargetAir: true,
@@ -1097,7 +1237,27 @@ export const UNITS: Record<UnitType, UnitDef> = {
     counters: { warship: 2.0, bombard_ship: 2.2, transport_ship: 2.0 },
     isCombat: true,
     isNaval: true,
-    description: 'Torpedo specialist. Heavy damage against Warships, Battleships & Transports.',
+    description: 'Stealthed torpedo specialist. Heavy damage against Warships, Battleships & Transports; revealed by Light Ships, Aircraft & Towers.',
+  },
+  aircraft_carrier: {
+    type: 'aircraft_carrier',
+    name: 'Aircraft Carrier',
+    ageNames: { 6: 'Aircraft Carrier', 7: 'Supercarrier' },
+    minAge: 6,
+    cost: { metal: 180, oil: 140, wealth: 120 },
+    maxHp: 620,
+    attack: 14,
+    range: 5.5,
+    attackRate: 1.5,
+    speed: 1.8,
+    vision: 9.5,
+    trainTime: 18,
+    popCost: 3,
+    counters: { fighter: 1.6, bomber: 1.8 },
+    isCombat: true,
+    isNaval: true,
+    canTargetAir: true,
+    description: 'Mobile sea Airbase (+3 hangar slots). Rearms, refuels, and repairs friendly aircraft at sea.',
   },
   transport_ship: {
     type: 'transport_ship',
@@ -1258,7 +1418,34 @@ export const SPECIAL_TECHS: Record<string, SpecialTechDef> = {
   navigation_1: { id: 'navigation_1', building: 'dock', name: 'Compass', cost: { timber: 80, wealth: 60 }, duration: 12, minAge: 1, summary: '+20% Ship HP & speed' },
   shipwright_2: { id: 'shipwright_2', building: 'dock', name: 'Drydock', cost: { timber: 140, metal: 100 }, duration: 15, requires: 'navigation_1', minAge: 3, summary: '+30% Ship HP & attack' },
   armada_3: { id: 'armada_3', building: 'dock', name: 'Steam Turbines', cost: { metal: 180, oil: 120 }, duration: 18, requires: 'shipwright_2', minAge: 5, summary: '+35% Ship HP, speed & atk' },
+  // Barracks (Infantry & Ranged upgrades)
+  barracks_drill_1: { id: 'barracks_drill_1', building: 'barracks', name: 'Infantry Drill', cost: { food: 90, timber: 70 }, duration: 12, minAge: 1, summary: '+15% Infantry & Ranged HP & attack' },
+  barracks_rifling_2: { id: 'barracks_rifling_2', building: 'barracks', name: 'Rifling', cost: { metal: 130, wealth: 100 }, duration: 15, requires: 'barracks_drill_1', minAge: 3, summary: '+20% Infantry & Ranged attack' },
+  barracks_armor_3: { id: 'barracks_armor_3', building: 'barracks', name: 'Body Armor', cost: { metal: 180, oil: 110 }, duration: 18, requires: 'barracks_rifling_2', minAge: 5, summary: '+25% Infantry & Ranged HP' },
+  // Stable / Auto Plant (Cavalry & Armor upgrades)
+  stable_stirrups_1: { id: 'stable_stirrups_1', building: 'stable', name: 'Stirrups', cost: { food: 95, metal: 65 }, duration: 12, minAge: 1, summary: '+15% Cavalry/Tank HP & +12% speed' },
+  stable_mech_2: { id: 'stable_mech_2', building: 'stable', name: 'Mechanized Armor', cost: { metal: 150, oil: 80 }, duration: 16, requires: 'stable_stirrups_1', minAge: 4, summary: '+20% Cavalry/Tank HP & atk, +10% speed' },
+  stable_reactive_3: { id: 'stable_reactive_3', building: 'stable', name: 'Reactive Plating', cost: { metal: 210, oil: 140 }, duration: 18, requires: 'stable_mech_2', minAge: 6, summary: '+25% Cavalry/Tank HP & +15% attack' },
+  // Market (classic Rise of Nations trade track)
+  market_barter_1: { id: 'market_barter_1', building: 'market', name: 'Barter', cost: { food: 60, wealth: 40 }, duration: 12, minAge: 1, summary: '+25% Caravan income, +15% Caravan speed' },
+  market_coinage_2: { id: 'market_coinage_2', building: 'market', name: 'Coinage', cost: { timber: 90, wealth: 70 }, duration: 15, requires: 'market_barter_1', minAge: 2, summary: '15% tighter Market spread, +1 Caravan cap, +25% Merchant income' },
+  market_banking_3: { id: 'market_banking_3', building: 'market', name: 'Banking', cost: { wealth: 170, knowledge: 130 }, duration: 18, requires: 'market_coinage_2', minAge: 4, summary: '+35% Caravan income, +50% Caravan HP, faster price recovery' },
+  market_globalization_4: { id: 'market_globalization_4', building: 'market', name: 'Globalization', cost: { wealth: 280, knowledge: 240, oil: 100 }, duration: 22, requires: 'market_banking_3', minAge: 5, summary: '+50% Caravan income, +25% Caravan speed, 30% tighter Market spread' },
+  // Siege Factory (Artillery & Anti-Air upgrades)
+  siege_barrels_1: { id: 'siege_barrels_1', building: 'siege_factory', name: 'Rifled Barrels', cost: { timber: 110, metal: 110 }, duration: 14, minAge: 2, summary: '+20% Siege & AA damage, +0.8 range' },
+  siege_ballistics_2: { id: 'siege_ballistics_2', building: 'siege_factory', name: 'Ballistics', cost: { metal: 170, oil: 110, knowledge: 100 }, duration: 18, requires: 'siege_barrels_1', minAge: 5, summary: '+25% Siege & AA damage, +1.0 range' },
+  // Airbase
+  air_logistics_1: { id: 'air_logistics_1', building: 'airbase', name: 'Air Logistics', cost: { metal: 100, oil: 80, wealth: 80 }, duration: 14, minAge: 5, summary: '-30% rearm time, +1 Hangar slot per Airbase' },
+  air_fuel_2: { id: 'air_fuel_2', building: 'airbase', name: 'Drop Tanks', cost: { oil: 140, wealth: 100 }, duration: 16, requires: 'air_logistics_1', minAge: 5, summary: '+40% sortie fuel, +15% aircraft speed' },
+  air_radar_3: { id: 'air_radar_3', building: 'airbase', name: 'Airborne Radar', cost: { knowledge: 180, metal: 120, oil: 100 }, duration: 18, requires: 'air_fuel_2', minAge: 6, summary: '+3 Airbase & aircraft sight, stealth detection' },
+  air_composite_4: { id: 'air_composite_4', building: 'airbase', name: 'Composite Airframes', cost: { metal: 220, oil: 160, knowledge: 200 }, duration: 20, requires: 'air_radar_3', minAge: 7, summary: '+25% aircraft HP, +15% aircraft attack' },
 };
+
+export function getUnitVision(type: UnitType, age: AgeIndex): number {
+  const base = UNITS[type]?.vision ?? 4;
+  if (type === 'scout') return base + age * 0.75;
+  return base;
+}
 
 export const FUTURE_TECH_COST: PartialResourceBag = { knowledge: 600, oil: 250, wealth: 300 };
 export const CRUISE_MISSILE_COST: PartialResourceBag = { wealth: 200, oil: 100, metal: 80 };
@@ -1575,4 +1762,203 @@ export function getScaledAgeCost(
     result[key] = Math.round(v * (key === 'knowledge' ? 0.6 : 0.8));
   }
   return result;
+}
+
+// ===== Market research helpers (shared by server pricing and Market UI) =====
+type MarketTechBag = { special: Record<string, number> };
+
+/** 0..1 fraction by which Market research tightens the buy/sell spread for this player. */
+export function getMarketSpreadTightening(techs: MarketTechBag): number {
+  if (techs.special['market_globalization_4']) return 0.3;
+  if (techs.special['market_coinage_2']) return 0.15;
+  return 0;
+}
+
+/** Effective per-100-unit Market prices for a player after Market research. */
+export function getPlayerMarketPrices(
+  market: { buyPrice: Record<TradeResourceId, number>; sellPrice: Record<TradeResourceId, number> },
+  techs: MarketTechBag,
+): { buyPrice: Record<TradeResourceId, number>; sellPrice: Record<TradeResourceId, number> } {
+  const t = getMarketSpreadTightening(techs);
+  const hasBanking = Boolean(techs.special['market_banking_3']);
+  const buyPrice = {} as Record<TradeResourceId, number>;
+  const sellPrice = {} as Record<TradeResourceId, number>;
+  for (const r of TRADE_RESOURCES) {
+    let buy = market.buyPrice[r];
+    let sell = market.sellPrice[r];
+    // Per-player Banking: stabilize prices 25% closer to baseline without affecting other players.
+    if (hasBanking) {
+      buy = buy + (BASE_MARKET_PRICES[r].buy - buy) * 0.25;
+      sell = sell + (BASE_MARKET_PRICES[r].sell - sell) * 0.25;
+    }
+    const mid = (buy + sell) / 2;
+    const half = Math.max(0, (buy - sell) / 2) * (1 - t);
+    buyPrice[r] = Math.round(mid + half);
+    sellPrice[r] = Math.min(Math.round(mid + half) - 1, Math.round(mid - half));
+  }
+  return { buyPrice, sellPrice };
+}
+
+export function getMarketCaravanIncomeMult(techs: MarketTechBag): number {
+  let m = 1;
+  if (techs.special['market_barter_1']) m *= 1.25;
+  if (techs.special['market_banking_3']) m *= 1.35;
+  if (techs.special['market_globalization_4']) m *= 1.5;
+  return m;
+}
+
+export function getMarketCaravanSpeedMult(techs: MarketTechBag): number {
+  let m = 1;
+  if (techs.special['market_barter_1']) m *= 1.15;
+  if (techs.special['market_globalization_4']) m *= 1.25;
+  return m;
+}
+
+export function getMarketCaravanHpMult(techs: MarketTechBag): number {
+  return techs.special['market_banking_3'] ? 1.5 : 1;
+}
+
+export function getMarketExtraCaravanCap(techs: MarketTechBag): number {
+  return techs.special['market_coinage_2'] ? 1 : 0;
+}
+
+export function getMerchantIncomeMult(techs: MarketTechBag): number {
+  return techs.special['market_coinage_2'] ? 1.25 : 1;
+}
+
+// ===== Rare Resources (Merchant trade sites) =====
+export const RARE_RESOURCE_INFO: Record<RareResourceKind, { name: string; bonus: ResourceId; color: string }> = {
+  gems: { name: 'Gems', bonus: 'metal', color: '#67e8f9' },
+  spices: { name: 'Spices', bonus: 'food', color: '#fb923c' },
+  silk: { name: 'Silk', bonus: 'wealth', color: '#f9a8d4' },
+  furs: { name: 'Furs', bonus: 'timber', color: '#d6b48a' },
+  salt: { name: 'Salt', bonus: 'food', color: '#f1f5f9' },
+  dyes: { name: 'Dyes', bonus: 'wealth', color: '#c4b5fd' },
+};
+
+/** Deterministic Rare Resource placement derived from the generated map (same on server & client). */
+export function getRareResourceSites(map: MapData): RareResourceSite[] {
+  const sites: RareResourceSite[] = [];
+  const kinds = Object.keys(RARE_RESOURCE_INFO) as RareResourceKind[];
+  const W = map.width;
+  const H = map.height;
+  const at = (x: number, y: number) => map.tiles[y * W + x];
+  const candidates: Array<{ x: number; y: number; h: number }> = [];
+  for (let y = 3; y < H - 3; y++) {
+    for (let x = 3; x < W - 3; x++) {
+      if (at(x, y) !== 'grass') continue;
+      let nearFeature = false;
+      let nearWater = false;
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const t = at(x + dx, y + dy);
+          if (t === 'water') nearWater = true;
+          if ((t === 'forest' || t === 'mountain') && Math.abs(dx) + Math.abs(dy) <= 2) nearFeature = true;
+        }
+      }
+      if (nearWater || !nearFeature) continue;
+      if (map.spawns.some((s) => Math.hypot(s.x - x, s.y - y) < 9)) continue;
+      const h = ((x * 73856093) ^ (y * 19349663)) >>> 0;
+      candidates.push({ x, y, h });
+    }
+  }
+  candidates.sort((a, b) => a.h - b.h || a.y - b.y || a.x - b.x);
+  const target = 12;
+  for (const c of candidates) {
+    if (sites.length >= target) break;
+    if (sites.some((s) => Math.hypot(s.x - c.x, s.y - c.y) < 11)) continue;
+    const kind = kinds[sites.length % kinds.length];
+    sites.push({ x: c.x, y: c.y, kind, bonus: RARE_RESOURCE_INFO[kind].bonus });
+  }
+  // Fallback pass for open maps (e.g. open_plains) with fewer forest/mountain edges:
+  // place remaining sites on open grass tiles away from spawns and water.
+  if (sites.length < target) {
+    const openCandidates: Array<{ x: number; y: number; h: number }> = [];
+    for (let y = 4; y < H - 4; y++) {
+      for (let x = 4; x < W - 4; x++) {
+        if (at(x, y) !== 'grass') continue;
+        let nearWater = false;
+        for (let dy = -2; dy <= 2 && !nearWater; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            if (at(x + dx, y + dy) === 'water') { nearWater = true; break; }
+          }
+        }
+        if (nearWater) continue;
+        if (map.spawns.some((s) => Math.hypot(s.x - x, s.y - y) < 9)) continue;
+        const h = ((x * 73856093) ^ (y * 19349663) ^ 0x9e3779b9) >>> 0;
+        openCandidates.push({ x, y, h });
+      }
+    }
+    openCandidates.sort((a, b) => a.h - b.h || a.y - b.y || a.x - b.x);
+    for (const c of openCandidates) {
+      if (sites.length >= target) break;
+      if (sites.some((s) => Math.hypot(s.x - c.x, s.y - c.y) < 9.5)) continue;
+      const kind = kinds[sites.length % kinds.length];
+      sites.push({ x: c.x, y: c.y, kind, bonus: RARE_RESOURCE_INFO[kind].bonus });
+    }
+  }
+  return sites;
+}
+
+
+/** Maximum number of Cities a player can own based on Civic Library research level. */
+export function getMaxCitiesForPlayer(civicLevel: number): number {
+  return Math.min(8, 2 + Math.max(0, Math.floor(civicLevel)));
+}
+
+/** Deterministic Fish & Whale water resource nodes on water tiles. */
+export function getWaterResourceNodes(map: MapData): WaterResourceNode[] {
+  const nodes: WaterResourceNode[] = [];
+  const W = map.width;
+  const H = map.height;
+  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= W || y >= H ? 'grass' : map.tiles[y * W + x]);
+  const candidates: Array<{ x: number; y: number; h: number }> = [];
+  for (let y = 2; y < H - 2; y++) {
+    for (let x = 2; x < W - 2; x++) {
+      if (at(x, y) !== 'water') continue;
+      let waterNeighbors = 0;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (at(x + dx, y + dy) === 'water') waterNeighbors++;
+      }
+      if (waterNeighbors < 2) continue;
+      const h = ((x * 83492791) ^ (y * 2971215073)) >>> 0;
+      candidates.push({ x, y, h });
+    }
+  }
+  candidates.sort((a, b) => a.h - b.h || a.y - b.y || a.x - b.x);
+  const target = 15;
+  for (const c of candidates) {
+    if (nodes.length >= target) break;
+    if (nodes.some((n) => Math.hypot(n.x - c.x, n.y - c.y) < 5.0)) continue;
+    const mod = nodes.length % 5;
+    const kind: WaterResourceKind = mod === 4 ? 'oil' : mod === 2 ? 'whale' : 'fish';
+    nodes.push({ id: `wr_${nodes.length + 1}`, x: c.x, y: c.y, kind });
+  }
+  return nodes;
+}
+
+/** Deterministic Ancient Ruins placed on walkable land away from starting spawns. */
+export function getAncientRuins(map: MapData): AncientRuin[] {
+  const ruins: AncientRuin[] = [];
+  const W = map.width;
+  const H = map.height;
+  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= W || y >= H ? 'water' : map.tiles[y * W + x]);
+  const candidates: Array<{ x: number; y: number; h: number }> = [];
+  for (let y = 4; y < H - 4; y++) {
+    for (let x = 4; x < W - 4; x++) {
+      const t = at(x, y);
+      if (t !== 'grass' && t !== 'plateau') continue;
+      if (map.spawns.some((s) => Math.hypot(s.x - x, s.y - y) < 11)) continue;
+      const h = ((x * 48611) ^ (y * 97213) ^ 0x517cc1b7) >>> 0;
+      candidates.push({ x, y, h });
+    }
+  }
+  candidates.sort((a, b) => a.h - b.h || a.y - b.y || a.x - b.x);
+  const target = 8;
+  for (const c of candidates) {
+    if (ruins.length >= target) break;
+    if (ruins.some((r) => Math.hypot(r.x - c.x, r.y - c.y) < 10.5)) continue;
+    ruins.push({ id: `ruin_${ruins.length + 1}`, x: c.x, y: c.y, claimed: false });
+  }
+  return ruins;
 }

@@ -230,6 +230,55 @@ function paintSoftEdge(
   }
 }
 
+/** Subtle city-size cue drawn over the era sprite: Large = low stone wall ring, Major = wall + corner towers. */
+function drawCityTierAccents(
+  ctx: CanvasRenderingContext2D,
+  b: BuildingState,
+  age: AgeIndex,
+  px: number,
+  py: number,
+  pw: number,
+  ph: number,
+) {
+  const tier = b.citySize === 'major' ? 3 : b.citySize === 'large' ? 2 : 1;
+  if (tier < 2) return;
+  const cx = px + pw * 0.5;
+  const baseY = py + ph - 3;
+  const rx = pw * (tier === 3 ? 0.62 : 0.56);
+  const ry = ph * (tier === 3 ? 0.24 : 0.2);
+  const stone = age >= 5 ? '#9aa3ad' : age >= 3 ? '#b9a98c' : '#a8926f';
+  ctx.save();
+  ctx.strokeStyle = 'rgba(20, 16, 12, 0.55)';
+  ctx.lineWidth = tier === 3 ? 4.2 : 3.2;
+  ctx.beginPath();
+  ctx.ellipse(cx, baseY, rx, ry, 0, 0.08 * Math.PI, 0.92 * Math.PI);
+  ctx.stroke();
+  ctx.strokeStyle = stone;
+  ctx.lineWidth = tier === 3 ? 2.6 : 1.8;
+  ctx.beginPath();
+  ctx.ellipse(cx, baseY, rx, ry, 0, 0.08 * Math.PI, 0.92 * Math.PI);
+  ctx.stroke();
+  if (tier === 3) {
+    for (const side of [-1, 1]) {
+      const tx = cx + side * rx * 0.92;
+      const ty = baseY + ry * 0.25;
+      ctx.fillStyle = stone;
+      ctx.fillRect(tx - 3.5, ty - 12, 7, 12);
+      ctx.strokeStyle = 'rgba(20, 16, 12, 0.7)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(tx - 3.5, ty - 12, 7, 12);
+      ctx.fillStyle = age >= 5 ? '#64748b' : '#7f1d1d';
+      ctx.beginPath();
+      ctx.moveTo(tx - 4.5, ty - 12);
+      ctx.lineTo(tx, ty - 17);
+      ctx.lineTo(tx + 4.5, ty - 12);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 export function drawBuildingSilhouette(
   ctx: CanvasRenderingContext2D,
   b: BuildingState,
@@ -324,6 +373,7 @@ export function drawBuildingSilhouette(
       ctx.fillRect(px + 4, py + 4, pw - 8, ph - 8);
       ctx.restore();
     }
+    if (b.type === 'city') drawCityTierAccents(ctx, b, age, px, py, pw, ph);
     return;
   }
 
@@ -569,38 +619,344 @@ export function drawBuildingSilhouette(
     case 'stable': {
       // Becomes Auto Plant in Industrial+ (age >= 5)
       if (age >= 5) {
-        ctx.fillStyle = '#475569';
-        ctx.fillRect(px + 5, py + 13, pw - 10, ph - 19);
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(px + 6, py + 6, 14, 8);
-        ctx.fillRect(px + 24, py + 6, 14, 8);
-        ctx.fillStyle = '#f59e0b';
-        ctx.fillRect(px + 10, py + 22, pw - 20, 4);
-      } else {
-        ctx.fillStyle = '#8b5e3c';
-        ctx.fillRect(px + 6, py + 14, pw - 12, ph - 20);
-        ctx.fillStyle = roofColor;
+        // ---- Auto Plant: industrial vehicle factory ----
+        const modern = age >= 6;
+        // Concrete yard
+        ctx.fillStyle = modern ? '#4b5563' : '#57534e';
+        ctx.fillRect(px + 2, py + 30, pw - 4, ph - 32);
+        ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+        ctx.lineWidth = 0.8;
+        for (let gx = px + 8; gx < px + pw - 4; gx += 8) {
+          ctx.beginPath();
+          ctx.moveTo(gx, py + 30);
+          ctx.lineTo(gx, py + ph - 2);
+          ctx.stroke();
+        }
+        // Factory body (brick in Industrial, steel/glass in Modern+)
+        ctx.fillStyle = modern ? '#64748b' : '#8a4b32';
+        ctx.fillRect(px + 4, py + 15, pw - 8, 17);
+        ctx.strokeStyle = modern ? '#334155' : '#5b2f1f';
+        ctx.lineWidth = 1;
+        if (!modern) {
+          for (let by = py + 19; by < py + 31; by += 4) {
+            ctx.beginPath();
+            ctx.moveTo(px + 4, by);
+            ctx.lineTo(px + pw - 4, by);
+            ctx.stroke();
+          }
+        } else {
+          ctx.fillStyle = '#7dd3fc';
+          for (let wx = px + 7; wx < px + pw - 8; wx += 7) ctx.fillRect(wx, py + 17, 4, 3);
+        }
+        // Sawtooth roof (three teeth with glazed north faces)
+        const teeth = 3;
+        const tw = (pw - 8) / teeth;
+        for (let i = 0; i < teeth; i++) {
+          const x0 = px + 4 + i * tw;
+          ctx.fillStyle = modern ? '#94a3b8' : '#475569';
+          ctx.beginPath();
+          ctx.moveTo(x0, py + 15);
+          ctx.lineTo(x0, py + 8);
+          ctx.lineTo(x0 + tw, py + 15);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = '#bae6fd';
+          ctx.fillRect(x0 + 0.6, py + 9, 1.6, 6);
+          ctx.strokeStyle = '#1e293b';
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+        }
+        // Smokestack with drifting smoke
+        ctx.fillStyle = modern ? '#9ca3af' : '#7f1d1d';
+        ctx.fillRect(px + pw - 10, py + 1, 4, 12);
+        ctx.fillStyle = '#e5e7eb';
+        ctx.fillRect(px + pw - 10.5, py + 1, 5, 1.5);
+        const drift = (timeSec * 4) % 6;
+        ctx.fillStyle = `rgba(203, 213, 225, ${0.45 - drift * 0.05})`;
         ctx.beginPath();
-        ctx.moveTo(px + 4, py + 15);
-        ctx.lineTo(cx, py + 6);
-        ctx.lineTo(px + pw - 4, py + 15);
+        ctx.arc(px + pw - 8 + drift * 0.4, py + 0.5 - drift * 0.3, 2.2 + drift * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+        // Loading bay (roller door) + hazard stripe
+        ctx.fillStyle = '#1f2937';
+        ctx.fillRect(px + 6, py + 21, 12, 11);
+        ctx.strokeStyle = '#6b7280';
+        ctx.lineWidth = 0.7;
+        for (let ly = py + 23; ly < py + 31; ly += 2.5) {
+          ctx.beginPath();
+          ctx.moveTo(px + 6, ly);
+          ctx.lineTo(px + 18, ly);
+          ctx.stroke();
+        }
+        for (let hx = px + 6; hx < px + 18; hx += 3) {
+          ctx.fillStyle = ((hx - px) / 3) % 2 < 1 ? '#facc15' : '#111827';
+          ctx.fillRect(hx, py + 19.5, 3, 1.5);
+        }
+        // Parked vehicle silhouette (tank/armoured car) on the yard
+        ctx.fillStyle = modern ? '#3f4d3a' : '#4d5a3a';
+        ctx.fillRect(px + 22, py + 25, 16, 5);
+        ctx.fillRect(px + 26, py + 22, 8, 3.5);
+        ctx.fillStyle = '#2f3a2a';
+        ctx.fillRect(px + 33, py + 23, 6, 1.2);
+        ctx.fillStyle = '#111827';
+        for (let wx = px + 23.5; wx < px + 37; wx += 3.2) {
+          ctx.beginPath();
+          ctx.arc(wx, py + 30.5, 1.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Owner colour band
+        ctx.fillStyle = color;
+        ctx.fillRect(px + 4, py + 31.5, pw - 8, 1.2);
+      } else {
+        // ---- Stable: timber stables & fenced paddock ----
+        const medieval = age >= 2;
+        // Paddock ground
+        ctx.fillStyle = medieval ? '#7a6a45' : '#8a7a4e';
+        ctx.fillRect(px + 2, py + 28, pw - 4, ph - 30);
+        // Timber stable body
+        ctx.fillStyle = medieval ? '#7c5230' : '#8b5e3c';
+        ctx.fillRect(px + 5, py + 15, pw - 18, 15);
+        // Vertical timber planks
+        ctx.strokeStyle = 'rgba(45, 30, 18, 0.55)';
+        ctx.lineWidth = 0.8;
+        for (let lx = px + 8; lx < px + pw - 14; lx += 3.5) {
+          ctx.beginPath();
+          ctx.moveTo(lx, py + 15);
+          ctx.lineTo(lx, py + 30);
+          ctx.stroke();
+        }
+        // Pitched thatch/shingle roof with exposed roof beams
+        ctx.fillStyle = medieval ? roofColor : '#b08a4a';
+        ctx.beginPath();
+        ctx.moveTo(px + 2, py + 16);
+        ctx.lineTo(px + (pw - 13) * 0.5 + 2, py + 5);
+        ctx.lineTo(px + pw - 11, py + 16);
         ctx.closePath();
         ctx.fill();
+        ctx.strokeStyle = '#4a2f1a';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(px + 5, py + 15.5);
+        ctx.lineTo(px + (pw - 13) * 0.5 + 2, py + 7);
+        ctx.lineTo(px + pw - 14, py + 15.5);
+        ctx.moveTo(px + 5, py + 15.5);
+        ctx.lineTo(px + pw - 14, py + 15.5);
+        ctx.stroke();
+        // Stable door (split door) with dark interior
+        ctx.fillStyle = '#2a1c10';
+        ctx.fillRect(px + 12, py + 20, 9, 10);
+        ctx.fillStyle = '#5a3a20';
+        ctx.fillRect(px + 12.5, py + 25, 8, 5);
+        ctx.strokeStyle = '#3b2614';
+        ctx.lineWidth = 0.7;
+        ctx.strokeRect(px + 12, py + 20, 9, 10);
+        // Hay loft window
+        ctx.fillStyle = '#d9b45a';
+        ctx.fillRect(px + 23, py + 17.5, 4, 3);
+        // Fenced paddock on the right
+        ctx.strokeStyle = '#a3784a';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(px + pw - 13, py + 22);
+        ctx.lineTo(px + pw - 2, py + 22);
+        ctx.lineTo(px + pw - 2, py + ph - 3);
+        ctx.moveTo(px + pw - 13, py + 26);
+        ctx.lineTo(px + pw - 2, py + 26);
+        ctx.stroke();
+        ctx.lineWidth = 1.6;
+        for (const fx of [px + pw - 13, px + pw - 7.5, px + pw - 2]) {
+          ctx.beginPath();
+          ctx.moveTo(fx, py + 20.5);
+          ctx.lineTo(fx, py + ph - 2);
+          ctx.stroke();
+        }
+        // Hay bales
+        ctx.fillStyle = '#e3c15a';
+        ctx.fillRect(px + 3, py + 33, 8, 6);
+        ctx.fillRect(px + 5, py + 28.5, 6, 4.5);
+        ctx.strokeStyle = '#a07f2c';
+        ctx.lineWidth = 0.7;
+        ctx.strokeRect(px + 3, py + 33, 8, 6);
+        ctx.beginPath();
+        ctx.moveTo(px + 7, py + 33);
+        ctx.lineTo(px + 7, py + 39);
+        ctx.stroke();
+        // Water trough
+        ctx.fillStyle = '#6b4a2b';
+        ctx.fillRect(px + 14, py + 34, 9, 4);
+        ctx.fillStyle = '#60a5fa';
+        ctx.fillRect(px + 15, py + 34.8, 7, 1.6);
       }
       break;
     }
 
     case 'siege_factory': {
-      ctx.fillStyle = '#57534e';
-      ctx.fillRect(px + 5, py + 12, pw - 10, ph - 18);
-      ctx.fillStyle = roofColor;
-      ctx.fillRect(px + 5, py + 10, pw - 10, 6);
-      // Wheel emblem
-      ctx.strokeStyle = '#d6d3d1';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(cx, cy + 5, 7, 0, Math.PI * 2);
-      ctx.stroke();
+      if (age >= 5) {
+        // ---- Later ages: fortified brick/steel artillery foundry ----
+        const modern = age >= 6;
+        // Concrete yard
+        ctx.fillStyle = '#6b7280';
+        ctx.fillRect(px + 2, py + 31, pw - 4, ph - 33);
+        ctx.strokeStyle = 'rgba(17,24,39,0.35)';
+        ctx.lineWidth = 0.7;
+        ctx.beginPath();
+        ctx.moveTo(px + 2, py + 36);
+        ctx.lineTo(px + pw - 2, py + 36);
+        ctx.stroke();
+        // Foundry hall
+        ctx.fillStyle = modern ? '#525b66' : '#8b4a36';
+        ctx.fillRect(px + 4, py + 16, pw - 8, 16);
+        // Fortified crenellations along the top
+        ctx.fillStyle = modern ? '#6b7280' : '#a35a42';
+        for (let cxp = px + 4; cxp < px + pw - 5; cxp += 6) ctx.fillRect(cxp, py + 12.5, 3.5, 3.5);
+        ctx.fillRect(px + 4, py + 15, pw - 8, 1.5);
+        // Riveted steel plating / brick courses
+        ctx.strokeStyle = modern ? '#1f2937' : '#5b2f1f';
+        ctx.lineWidth = 0.7;
+        for (let by = py + 20; by < py + 31; by += 4) {
+          ctx.beginPath();
+          ctx.moveTo(px + 4, by);
+          ctx.lineTo(px + pw - 4, by);
+          ctx.stroke();
+        }
+        // Furnace glow window
+        const glow = 0.65 + Math.sin(timeSec * 5) * 0.25;
+        ctx.fillStyle = `rgba(251, 146, 60, ${glow})`;
+        ctx.fillRect(px + 7, py + 22, 6, 5);
+        // Foundry chimney
+        ctx.fillStyle = '#3f3f46';
+        ctx.fillRect(px + 8, py + 4, 4, 9);
+        ctx.fillStyle = `rgba(148, 163, 184, ${0.35 + Math.sin(timeSec * 2) * 0.1})`;
+        ctx.beginPath();
+        ctx.arc(px + 10, py + 2.5, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        // Gantry crane: mast, jib and hanging hook
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(px + pw - 9, py + 31);
+        ctx.lineTo(px + pw - 9, py + 4);
+        ctx.lineTo(px + pw - 24, py + 4);
+        ctx.stroke();
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(px + pw - 9, py + 10);
+        ctx.lineTo(px + pw - 17, py + 4);
+        ctx.stroke();
+        const hookDrop = 5 + Math.sin(timeSec * 1.5) * 1.5;
+        ctx.strokeStyle = '#d1d5db';
+        ctx.beginPath();
+        ctx.moveTo(px + pw - 22, py + 4);
+        ctx.lineTo(px + pw - 22, py + 4 + hookDrop);
+        ctx.stroke();
+        ctx.fillStyle = '#9ca3af';
+        ctx.fillRect(px + pw - 24, py + 4 + hookDrop, 4, 2);
+        // Barrel rack (stacked cannon barrels / shells)
+        ctx.fillStyle = '#1f2937';
+        for (let i = 0; i < 3; i++) {
+          ctx.beginPath();
+          ctx.ellipse(px + 20 + i * 4.2, py + 35.5 - (i % 2) * 0, 1.8, 1.8, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#374151';
+        ctx.beginPath();
+        ctx.ellipse(px + 22.1, py + 32.5, 1.8, 1.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(px + 26.3, py + 32.5, 1.8, 1.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // Big factory door
+        ctx.fillStyle = '#111827';
+        ctx.fillRect(px + 17, py + 23, 10, 9);
+        ctx.strokeStyle = '#9ca3af';
+        ctx.lineWidth = 0.6;
+        ctx.beginPath();
+        ctx.moveTo(px + 22, py + 23);
+        ctx.lineTo(px + 22, py + 32);
+        ctx.stroke();
+        // Owner colour band
+        ctx.fillStyle = color;
+        ctx.fillRect(px + 4, py + 30, pw - 8, 1.4);
+      } else {
+        // ---- Early ages: timber siege workshop with crane & catapult frame ----
+        // Dirt yard
+        ctx.fillStyle = '#7a6647';
+        ctx.fillRect(px + 2, py + 32, pw - 4, ph - 34);
+        // Timber workshop
+        ctx.fillStyle = '#7b5230';
+        ctx.fillRect(px + 4, py + 17, 24, 16);
+        ctx.strokeStyle = 'rgba(40, 26, 14, 0.6)';
+        ctx.lineWidth = 0.8;
+        for (let lx = px + 7; lx < px + 28; lx += 3.5) {
+          ctx.beginPath();
+          ctx.moveTo(lx, py + 17);
+          ctx.lineTo(lx, py + 33);
+          ctx.stroke();
+        }
+        // Plank roof
+        ctx.fillStyle = roofColor;
+        ctx.beginPath();
+        ctx.moveTo(px + 2, py + 18);
+        ctx.lineTo(px + 16, py + 8);
+        ctx.lineTo(px + 30, py + 18);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = darkTrim;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        // Open workshop bay with a wheel being built
+        ctx.fillStyle = '#2a1c10';
+        ctx.fillRect(px + 7, py + 23, 10, 10);
+        ctx.strokeStyle = '#d6c3a1';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(px + 12, py + 29, 3.2, 0, Math.PI * 2);
+        ctx.stroke();
+        // Siege crane: upright post, angled boom, rope & hook
+        ctx.strokeStyle = '#5a3a1e';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(px + pw - 6, py + 34);
+        ctx.lineTo(px + pw - 6, py + 6);
+        ctx.lineTo(px + pw - 18, py + 12);
+        ctx.stroke();
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(px + pw - 6, py + 14);
+        ctx.lineTo(px + pw - 13, py + 9.5);
+        ctx.stroke();
+        const rope = 6 + Math.sin(timeSec * 1.4) * 1.2;
+        ctx.strokeStyle = '#e7d7b1';
+        ctx.beginPath();
+        ctx.moveTo(px + pw - 17, py + 11.5);
+        ctx.lineTo(px + pw - 17, py + 11.5 + rope);
+        ctx.stroke();
+        // Hanging log / stone load
+        ctx.fillStyle = '#8a6a3f';
+        ctx.fillRect(px + pw - 20, py + 11.5 + rope, 6, 3);
+        // Catapult frame in the yard
+        ctx.strokeStyle = '#6b4423';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(px + 20, py + 40);
+        ctx.lineTo(px + 30, py + 40);
+        ctx.moveTo(px + 22, py + 40);
+        ctx.lineTo(px + 25, py + 34);
+        ctx.lineTo(px + 28, py + 40);
+        ctx.moveTo(px + 21, py + 39);
+        ctx.lineTo(px + 31, py + 33);
+        ctx.stroke();
+        ctx.fillStyle = '#9ca3af';
+        ctx.beginPath();
+        ctx.arc(px + 31.5, py + 32.5, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#3b2614';
+        ctx.beginPath();
+        ctx.arc(px + 21.5, py + 41, 1.5, 0, Math.PI * 2);
+        ctx.arc(px + 28.5, py + 41, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
       break;
     }
 
@@ -666,19 +1022,151 @@ export function drawBuildingSilhouette(
     }
 
     case 'missile_silo': {
-      ctx.fillStyle = '#475569';
-      ctx.beginPath();
-      ctx.arc(cx, cy + 2, 18, 0, Math.PI * 2);
+      // Reinforced octagonal concrete bunker pad
+      const oct = (ox: number, oy: number, r: number) => {
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const ang = Math.PI / 8 + (i * Math.PI) / 4;
+          const vx = ox + Math.cos(ang) * r;
+          const vy = oy + Math.sin(ang) * r;
+          if (i === 0) ctx.moveTo(vx, vy);
+          else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath();
+      };
+      const sx = cx;
+      const sy = cy + 3;
+      // Outer apron
+      ctx.fillStyle = '#3f4650';
+      oct(sx, sy, 22);
       ctx.fill();
-      ctx.fillStyle = '#1e293b';
-      ctx.beginPath();
-      ctx.arc(cx, cy + 2, 11, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#ef4444';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.arc(cx, cy + 2, 14, 0, Math.PI * 2);
+      ctx.strokeStyle = '#1f242b';
+      ctx.lineWidth = 1.2;
       ctx.stroke();
+      // Concrete pad with panel seams
+      ctx.fillStyle = '#8b9099';
+      oct(sx, sy, 18.5);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(31, 36, 43, 0.55)';
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(sx - 18, sy);
+      ctx.lineTo(sx + 18, sy);
+      ctx.moveTo(sx, sy - 18);
+      ctx.lineTo(sx, sy + 18);
+      ctx.stroke();
+      // Recessed silo pit
+      ctx.fillStyle = '#111827';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 11.5, 0, Math.PI * 2);
+      ctx.fill();
+      // Steel blast doors (two halves with a centre seam)
+      ctx.fillStyle = '#4b5563';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#9ca3af';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      ctx.strokeStyle = '#0b0f14';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - 10);
+      ctx.lineTo(sx, sy + 10);
+      ctx.stroke();
+      // Yellow/black hazard chevrons on each door half
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sx, sy, 9.6, 0, Math.PI * 2);
+      ctx.clip();
+      for (let i = -3; i <= 3; i++) {
+        ctx.fillStyle = i % 2 === 0 ? '#facc15' : '#111827';
+        ctx.beginPath();
+        ctx.moveTo(sx - 10 + i * 3, sy + 10);
+        ctx.lineTo(sx - 6 + i * 3, sy + 10);
+        ctx.lineTo(sx + 2 + i * 3, sy - 10);
+        ctx.lineTo(sx - 2 + i * 3, sy - 10);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+      // Door seam & rim highlight over the chevrons
+      ctx.strokeStyle = '#0b0f14';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - 10);
+      ctx.lineTo(sx, sy + 10);
+      ctx.stroke();
+      ctx.strokeStyle = '#d1d5db';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 10, 0, Math.PI * 2);
+      ctx.stroke();
+      // Perimeter bollards
+      ctx.fillStyle = '#e5e7eb';
+      for (let i = 0; i < 8; i++) {
+        const ang = (i * Math.PI) / 4;
+        const bx = sx + Math.cos(ang) * 20.2;
+        const by = sy + Math.sin(ang) * 20.2;
+        ctx.fillStyle = '#d1d5db';
+        ctx.beginPath();
+        ctx.arc(bx, by, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(bx - 1.5, by - 0.4, 3, 0.8);
+      }
+      // Radar dish (top-left) with rotating sweep
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(px + 8, py + 14);
+      ctx.lineTo(px + 8, py + 8);
+      ctx.stroke();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.ellipse(px + 8, py + 7, 5, 2.6, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+      const sweep = timeSec * 2.2;
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.8)';
+      ctx.beginPath();
+      ctx.moveTo(px + 8, py + 7);
+      ctx.lineTo(px + 8 + Math.cos(sweep) * 4.5, py + 7 + Math.sin(sweep) * 2.2);
+      ctx.stroke();
+      // Comms mast (top area, left of the age badge)
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px + 20, py + 12);
+      ctx.lineTo(px + 20, py + 1);
+      ctx.moveTo(px + 18, py + 4);
+      ctx.lineTo(px + 22, py + 4);
+      ctx.moveTo(px + 18.5, py + 7);
+      ctx.lineTo(px + 21.5, py + 7);
+      ctx.stroke();
+      const blink = Math.sin(timeSec * 4) > 0;
+      ctx.fillStyle = blink ? '#f87171' : '#7f1d1d';
+      ctx.beginPath();
+      ctx.arc(px + 20, py + 1, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+      // Glowing armed warhead indicator light (bottom-right of pad)
+      const armed = 0.55 + Math.sin(timeSec * 3) * 0.45;
+      ctx.fillStyle = `rgba(239, 68, 68, ${0.25 * armed})`;
+      ctx.beginPath();
+      ctx.arc(px + pw - 7, py + ph - 7, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(248, 113, 113, ${0.6 + 0.4 * armed})`;
+      ctx.beginPath();
+      ctx.arc(px + pw - 7, py + ph - 7, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#1f242b';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      // Owner colour marker stripe on the apron
+      ctx.fillStyle = color;
+      ctx.fillRect(sx - 6, sy + 15.5, 12, 2);
       break;
     }
 
@@ -726,7 +1214,7 @@ export function drawUnitSprite(
   assets?: GameAssets,
 ) {
   const isAir = u.type === 'fighter' || u.type === 'bomber';
-  const r = u.type === 'siege' || u.type === 'caravan' || u.type === 'cavalry' ? 11 : u.type === 'bomber' ? 13 : 9;
+  const r = u.type === 'siege' || u.type === 'caravan' || u.type === 'cavalry' || u.type === 'light_cavalry' ? 11 : u.type === 'bomber' ? 13 : 9;
 
   // Shadow (offset more for aircraft)
   ctx.save();
@@ -743,7 +1231,16 @@ export function drawUnitSprite(
   const lunge = u.recoil * 4;
   ctx.translate(sx + Math.cos(u.facing) * lunge, sy + Math.sin(u.facing) * lunge + bob);
 
-  const sprite = assets?.getUnit(u.type, age);
+  // Use the manifest sprite for this era whenever one is loaded (e.g. cavalry "industrial-modern" tank).
+  // Only Age 5+ cavalry/scout fall back to the canvas-drawn tank/drone when the manifest has no
+  // era-specific sprite and getUnit would otherwise return the medieval "default" art.
+  // Age 7 (Information Age) units use their manifest "information" sprite when one is loaded
+  // (bomber -> Orbital Wing, units/bomber_info.webp); otherwise the era sprite / canvas fallback below.
+  let sprite = assets?.getUnit(u.type, age);
+  if (sprite && age >= 5 && (u.type === 'cavalry' || u.type === 'scout')) {
+    const medievalDefault = assets?.getUnit(u.type, 1);
+    if (medievalDefault && medievalDefault.image === sprite.image) sprite = undefined;
+  }
   if (sprite) {
     // Stable per-unit animation phase (avoids jitter as unit x-coordinate changes)
     let phaseHash = 0;
@@ -858,6 +1355,31 @@ export function drawUnitSprite(
   }
 
   switch (u.type) {
+    case 'merchant': {
+      // Fallback Merchant: robed trader with a laden pack and a small coin pouch
+      ctx.fillStyle = '#6d28d9';
+      ctx.beginPath();
+      ctx.moveTo(-6, 8);
+      ctx.lineTo(-4, -6);
+      ctx.lineTo(4, -6);
+      ctx.lineTo(6, 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = '#fcd9b0';
+      ctx.beginPath();
+      ctx.arc(0, -9, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#b45309';
+      ctx.fillRect(4, -4, 6, 7);
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.arc(-6, 3, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
     case 'caravan': {
       ctx.rotate(u.facing);
       ctx.fillStyle = '#7c4f24';
@@ -902,16 +1424,197 @@ export function drawUnitSprite(
       ctx.stroke();
       break;
     }
+    case 'light_cavalry': {
+      ctx.rotate(u.facing);
+      if (age >= 7) {
+        // Recon Mech
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(-8, -9, 16, 18);
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(3, -3.5, 4.5, 7);
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, -7);
+        ctx.lineTo(12, -7);
+        ctx.moveTo(0, 7);
+        ctx.lineTo(12, 7);
+        ctx.stroke();
+      } else if (age === 6) {
+        // Light Tank
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(-11, -8, 22, 3.5);
+        ctx.fillRect(-11, 4.5, 22, 3.5);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(-9.5, -5.5, 19, 11);
+        ctx.fillStyle = color;
+        ctx.fillRect(-7, -3.5, 11, 7);
+        ctx.fillStyle = '#334155';
+        ctx.beginPath();
+        ctx.arc(-1, 0, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(2, -1.3, 12, 2.6);
+      } else if (age === 5) {
+        // Armored Car (4 wheels + sloped hull + roof autocannon)
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(-9, -8.5, 5, 3);
+        ctx.fillRect(4, -8.5, 5, 3);
+        ctx.fillRect(-9, 5.5, 5, 3);
+        ctx.fillRect(4, 5.5, 5, 3);
+        ctx.fillStyle = '#4b5563';
+        ctx.beginPath();
+        ctx.moveTo(-10, -5.5);
+        ctx.lineTo(8, -5.5);
+        ctx.lineTo(11, -2.5);
+        ctx.lineTo(11, 2.5);
+        ctx.lineTo(8, 5.5);
+        ctx.lineTo(-10, 5.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = color;
+        ctx.fillRect(-6, -3.5, 11, 7);
+        ctx.fillStyle = '#1e293b';
+        ctx.beginPath();
+        ctx.arc(-1, 0, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(2, -1, 10, 2);
+      } else {
+        // Swift Light Cavalry / Horse Archer / Hussar / Dragoon
+        ctx.fillStyle = '#854d0e';
+        ctx.beginPath();
+        ctx.ellipse(0, 1, 10.5, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(-1, 0, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = age >= 3 ? '#cbd5e1' : '#fde047';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(2, -2);
+        ctx.lineTo(11, 0);
+        ctx.stroke();
+      }
+      break;
+    }
+    case 'general': {
+      // Golden command aura ring
+      ctx.save();
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.42)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 38, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      // Officer body + nation cloak
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(0, 0, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      // Battle banner staff & pennant
+      ctx.strokeStyle = '#fde68a';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(5, 6);
+      ctx.lineTo(5, -13);
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(5, -13);
+      ctx.lineTo(15, -9.5);
+      ctx.lineTo(5, -6);
+      ctx.closePath();
+      ctx.fill();
+      // Gold command star
+      ctx.fillStyle = '#fef08a';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('★', 0, 0.5);
+      break;
+    }
+    case 'spy': {
+      ctx.save();
+      if (u.stealthed) ctx.globalAlpha = 0.52;
+      ctx.fillStyle = '#1e1b4b';
+      ctx.beginPath();
+      ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      // Visor / cloak hood highlight
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(-3.5, -2.5, 7, 2.2);
+      ctx.strokeStyle = '#c084fc';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 10, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      break;
+    }
     case 'cavalry': {
       if (age >= 5) {
-        // Tank silhouette
+        // Detailed Tank / Main Battle Tank / Hover Tank silhouette
         ctx.rotate(u.facing);
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(-11, -8, 22, 16);
+        if (age >= 7) {
+          // Hover Tank glowing thrusters
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 15, 11, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // Heavy caterpillar treads
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(-13, -9.5, 26, 4.2);
+          ctx.fillRect(-13, 5.3, 26, 4.2);
+          ctx.fillStyle = '#475569';
+          for (let tx = -10; tx <= 10; tx += 5) {
+            ctx.fillRect(tx - 1, -8.8, 2, 2.8);
+            ctx.fillRect(tx - 1, 6.0, 2, 2.8);
+          }
+        }
+        // Sloped armored hull
+        ctx.fillStyle = age >= 6 ? '#334155' : '#4b5563';
+        ctx.beginPath();
+        ctx.moveTo(-11, -6.5);
+        ctx.lineTo(10, -6.5);
+        ctx.lineTo(13, -3.5);
+        ctx.lineTo(13, 3.5);
+        ctx.lineTo(10, 6.5);
+        ctx.lineTo(-11, 6.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        // Nation color armor stripe
         ctx.fillStyle = color;
-        ctx.fillRect(-8, -5, 16, 10);
+        ctx.fillRect(-9, -4.5, 14, 9);
+        // Rotating turret + hatch
         ctx.fillStyle = '#1e293b';
-        ctx.fillRect(0, -2, 15, 4);
+        ctx.beginPath();
+        ctx.arc(-1, 0, 5.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        // Main cannon barrel & muzzle brake
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(3, -1.7, 14, 3.4);
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(15.5, -2.3, 2.8, 4.6);
       } else {
         ctx.fillStyle = '#6b4226';
         ctx.beginPath();
@@ -988,6 +1691,43 @@ export function drawUnitSprite(
       ctx.fillRect(-2, -2.5, 5, 5);
       break;
     }
+    case 'fishing_boat': {
+      ctx.rotate(u.facing);
+      ctx.fillStyle = '#92400e';
+      ctx.beginPath();
+      ctx.moveTo(10, 0); ctx.lineTo(4, -5); ctx.lineTo(-9, -4); ctx.lineTo(-9, 4); ctx.lineTo(4, 5); ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = color; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.fillStyle = '#fef3c7'; ctx.fillRect(-3, -3, 5, 6);
+      break;
+    }
+    case 'aircraft_carrier': {
+      ctx.rotate(u.facing);
+      ctx.fillStyle = '#475569';
+      ctx.beginPath();
+      ctx.moveTo(18, -5); ctx.lineTo(18, 5); ctx.lineTo(-16, 8); ctx.lineTo(-16, -8); ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke();
+      ctx.strokeStyle = '#f8fafc'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(-14, 0); ctx.lineTo(15, 0); ctx.stroke();
+      ctx.fillStyle = '#1e293b'; ctx.fillRect(-2, -7, 7, 4);
+      break;
+    }
+    case 'helicopter': {
+      ctx.rotate(u.facing);
+      ctx.fillStyle = '#4d7c0f';
+      ctx.beginPath(); ctx.ellipse(0, 0, 10, 5, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.stroke();
+      ctx.strokeStyle = 'rgba(226,232,240,0.85)'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(-11, -11); ctx.lineTo(11, 11); ctx.moveTo(11, -11); ctx.lineTo(-11, 11); ctx.stroke();
+      break;
+    }
+    case 'recon_plane': {
+      ctx.rotate(u.facing);
+      ctx.fillStyle = '#64748b';
+      ctx.beginPath(); ctx.moveTo(13, 0); ctx.lineTo(-7, -13); ctx.lineTo(-4, 0); ctx.lineTo(-7, 13); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.stroke();
+      break;
+    }
     case 'warship':
     case 'transport_ship': {
       ctx.rotate(u.facing);
@@ -1054,10 +1794,24 @@ export function drawUnitSprite(
         ctx.lineTo(9, 0);
         ctx.stroke();
       } else if (u.type === 'scout') {
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(3, -3, 2.5, 0, Math.PI * 2);
-        ctx.fill();
+        if (age >= 7) {
+          // Recon Drone
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(-7, -7); ctx.lineTo(7, 7);
+          ctx.moveTo(7, -7); ctx.lineTo(-7, 7);
+          ctx.stroke();
+          ctx.fillStyle = '#e0f2fe';
+          ctx.beginPath();
+          ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = age >= 5 ? '#38bdf8' : '#ffffff';
+          ctx.beginPath();
+          ctx.arc(3, -3, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
       } else if (u.type === 'light_infantry') {
         ctx.fillStyle = age >= 3 ? '#475569' : '#f1f5f9';
         ctx.fillRect(4, -5, 2.5, 10);
@@ -1084,6 +1838,13 @@ export function drawUnitSprite(
 }
 
 function drawUnitRings(ctx: CanvasRenderingContext2D, unit: UnitState, radius: number, selected: boolean, timeSec: number) {
+  if (unit.generalBuffed) {
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.72)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 5, radius + 3, radius * 0.55 + 2, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
   if (unit.attritionActive) {
     const alpha = 0.4 + Math.sin(timeSec * 10) * 0.35;
     ctx.strokeStyle = `rgba(239, 68, 68, ${alpha})`;

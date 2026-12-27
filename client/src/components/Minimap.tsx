@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { MAP_HEIGHT, MAP_WIDTH, TILE_PX } from '../../../shared/gameData';
+import { MAP_HEIGHT, MAP_WIDTH, RARE_RESOURCE_INFO, TILE_PX } from '../../../shared/gameData';
 import type { GameSnapshot, MapData } from '../../../shared/types';
 import type { GameRenderer } from '../game/Renderer';
 
@@ -59,8 +59,58 @@ export function Minimap({ mapData, snapshot, renderer }: MinimapProps) {
       }
     }
 
-    // Buildings (Cities larger squares)
+    const myId = renderer?.getMyPlayerId() ?? null;
+    const me = myId ? snapshot.players.find((p) => p.id === myId) : undefined;
+    const friendlyIds = new Set<string>(myId ? [myId, ...(me?.allies ?? [])] : []);
+
+    // Rare Resource diamond pips
+    if (snapshot.rareResources) {
+      for (const site of snapshot.rareResources) {
+        const rx = (site.x + 0.5) * tw;
+        const ry = (site.y + 0.5) * th;
+        const info = RARE_RESOURCE_INFO[site.kind];
+        ctx.save();
+        ctx.translate(rx, ry);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = info?.color ?? '#67e8f9';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 0.8;
+        ctx.fillRect(-1.8, -1.8, 3.6, 3.6);
+        ctx.strokeRect(-1.8, -1.8, 3.6, 3.6);
+        ctx.restore();
+      }
+    }
+
+    // Water Resources (Fish/Whale = cyan, Offshore Oil = amber)
+    if (snapshot.waterResources) {
+      for (const wn of snapshot.waterResources) {
+        const wx = (wn.x + 0.5) * tw;
+        const wy = (wn.y + 0.5) * th;
+        ctx.fillStyle = wn.kind === 'oil' ? '#f59e0b' : wn.kind === 'whale' ? '#7dd3fc' : '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(wx, wy, wn.kind === 'oil' ? 2.1 : 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Ancient Ruins (soft gold squares when unclaimed)
+    if (snapshot.ancientRuins) {
+      for (const ruin of snapshot.ancientRuins) {
+        if (ruin.claimed) continue;
+        const rx = (ruin.x + 0.5) * tw;
+        const ry = (ruin.y + 0.5) * th;
+        ctx.fillStyle = '#fde047';
+        ctx.strokeStyle = '#78350f';
+        ctx.lineWidth = 0.7;
+        ctx.fillRect(rx - 1.8, ry - 1.8, 3.6, 3.6);
+        ctx.strokeRect(rx - 1.8, ry - 1.8, 3.6, 3.6);
+      }
+    }
+
+    // Buildings (Cities larger squares; enemy buildings require explored fog)
     for (const b of snapshot.buildings) {
+      const isFriendly = !myId || friendlyIds.has(b.ownerId);
+      if (!isFriendly && renderer && !renderer.isTileExplored(b.tx + b.size * 0.5, b.ty + b.size * 0.5)) continue;
       ctx.fillStyle = pColor.get(b.ownerId) ?? '#fff';
       const sz = b.type === 'city' ? 6 : 3;
       ctx.fillRect(b.tx * tw, b.ty * th, sz, sz);
@@ -71,8 +121,10 @@ export function Minimap({ mapData, snapshot, renderer }: MinimapProps) {
       }
     }
 
-    // Unit dots
+    // Unit dots (enemy units only shown inside live vision and never if stealthed)
     for (const u of snapshot.units) {
+      const isFriendly = !myId || friendlyIds.has(u.ownerId);
+      if (!isFriendly && (u.stealthed || (renderer && !renderer.isTileVisible(u.x, u.y)))) continue;
       ctx.fillStyle = pColor.get(u.ownerId) ?? '#fff';
       ctx.fillRect(u.x * tw - 1, u.y * th - 1, 2.2, 2.2);
     }
