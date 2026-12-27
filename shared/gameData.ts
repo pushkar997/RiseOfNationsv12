@@ -37,11 +37,11 @@ export const MAX_SCHOLARS_PER_UNIVERSITY = 7;
 // - DEV_FREE_FAST_UPGRADES: free & fast builds/training/research/age-ups (human players only).
 // - DEV_FREEZE_BOTS: pauses AI bots so you can test calmly without getting rushed.
 // Flip both to false before merging into main for balanced LAN play.
-export const DEV_FREE_FAST_UPGRADES = true;
+export const DEV_FREE_FAST_UPGRADES = false;
 // - DEV_FREE_CREATION: waives resource checks/deductions for ALL creation paths (training every unit,
 //   buildings, research, age-ups, and Cruise/Nuclear missile launches) for every player.
 //   Market buy/sell prices and UI cost labels stay normal for reference.
-export const DEV_FREE_CREATION = true;
+export const DEV_FREE_CREATION = false;
 export const DEV_FREEZE_BOTS = false;
 
 export const RESOURCE_IDS: ResourceId[] = ['food', 'timber', 'metal', 'oil', 'wealth', 'knowledge'];
