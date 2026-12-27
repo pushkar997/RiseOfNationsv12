@@ -1,3 +1,4 @@
+import { BUILDINGS, UNITS } from '../../../shared/gameData';
 import { MAP_HEIGHT, MAP_WIDTH, TILE_PX } from '../../../shared/gameData';
 import type { BuildingState, BuildingType, ClientMessage, MapData, ResourceId } from '../../../shared/types';
 import type { GameRenderer } from './Renderer';
@@ -10,7 +11,19 @@ export interface InputCallbacks {
   onBuildPlaced: () => void;
   onBuildPreview: (issue: string | null, hint: string | null) => void;
   onTargetFired: () => void;
-  onSfx: (kind: 'unit_select' | 'move_order' | 'attack_order' | 'build_start') => void;
+  onSfx: (
+    kind:
+      | 'unit_select'
+      | 'move_order'
+      | 'attack_order'
+      | 'escort_order'
+      | 'rally_order'
+      | 'carrier_launch'
+      | 'start_rotor'
+      | 'start_engine'
+      | 'start_sail'
+      | 'build_start',
+  ) => void;
   onWarAction: () => void;
   getActiveMissileSilo: () => string | null;
   onHandModeChange?: (active: boolean) => void;
@@ -25,6 +38,8 @@ export class InputController {
   private consumedPointers = new Set<number>();
   private pointerDownPos = { x: 0, y: 0 };
   private isDraggingBox = false;
+  private isDraggingBuildGhost = false;
+  private buildGhostPointerId: number | null = null;
   private isPanning = false;
   private handMode = true;
   private lastPanPos = { x: 0, y: 0 };
@@ -197,30 +212,11 @@ export class InputController {
 
     this.pointerDownPos = pos;
 
-    // Build mode placement
+    // Build mode placement: drag-to-position on touch (and mouse drag), commit on release if valid
     if (this.renderer.buildMode) {
-      this.consumedPointers.add(e.pointerId);
-      const w = this.renderer.screenToWorld(pos.x, pos.y);
-      const tx = Math.floor(w.tx);
-      const ty = Math.floor(w.ty);
-      const buildType = this.renderer.buildMode.type;
-      const project = this.renderer.getResumableBuildProject(buildType, tx, ty);
-      const issue = this.renderer.getBuildPlacementIssue(buildType, tx, ty);
-      const hint = this.getBuildHint(buildType, tx, ty);
-      this.renderer.buildMode.issue = issue;
-      this.renderer.buildMode.hint = hint;
-      this.renderer.buildMode.labelWidth = this.renderer.getBuildPreviewLabelWidth(issue ?? hint ?? 'Valid placement');
-      this.updateBuildPreview(issue, hint, true);
-      if (issue) return;
-      const unitIds = Array.from(this.renderer.selectedUnitIds);
-      if (project) {
-        this.cb.send({ type: 'cmd_repair', unitIds, buildingId: project.id });
-      } else {
-        this.cb.send({ type: 'cmd_build', unitIds, buildingType: buildType, tx, ty });
-      }
-      this.cb.onSfx('build_start');
-      this.renderer.buildMode = null;
-      this.cb.onBuildPlaced();
+      this.isDraggingBuildGhost = true;
+      this.buildGhostPointerId = e.pointerId;
+      this.updateBuildGhostAt(pos.x, pos.y, e.pointerType === 'touch', true);
       return;
     }
 
@@ -261,7 +257,7 @@ export class InputController {
           x: w.tx,
           y: w.ty,
         });
-        this.cb.onSfx('move_order');
+        this.cb.onSfx('escort_order');
       } else {
         const siloId = this.cb.getActiveMissileSilo();
         const activeSilo = siloId ? this.renderer.getSnapshot()?.buildings.find((b) => b.id === siloId) : undefined;
@@ -321,18 +317,10 @@ export class InputController {
     const pos = this.getCanvasPos(e);
 
     if (this.renderer.buildMode) {
-      const w = this.renderer.screenToWorld(pos.x, pos.y);
-      const tx = Math.floor(w.tx);
-      const ty = Math.floor(w.ty);
-      const project = this.renderer.getResumableBuildProject(this.renderer.buildMode.type, tx, ty);
-      this.renderer.buildMode.hoverTx = project?.tx ?? tx;
-      this.renderer.buildMode.hoverTy = project?.ty ?? ty;
-      const issue = this.renderer.getBuildPlacementIssue(this.renderer.buildMode.type, tx, ty);
-      const hint = this.getBuildHint(this.renderer.buildMode.type, tx, ty);
-      this.renderer.buildMode.issue = issue;
-      this.renderer.buildMode.hint = hint;
-      this.renderer.buildMode.labelWidth = this.renderer.getBuildPreviewLabelWidth(issue ?? hint ?? 'Valid placement');
-      this.updateBuildPreview(issue, hint);
+      this.updateBuildGhostAt(pos.x, pos.y, e.pointerType === 'touch', false);
+      if (this.isDraggingBuildGhost && this.buildGhostPointerId === e.pointerId) {
+        return;
+      }
     }
     if (this.renderer.targetMode) {
       const w = this.renderer.screenToWorld(pos.x, pos.y);
@@ -411,6 +399,15 @@ export class InputController {
 
     if (this.consumedPointers.delete(e.pointerId)) return;
 
+    if (this.isDraggingBuildGhost && this.buildGhostPointerId === e.pointerId) {
+      this.isDraggingBuildGhost = false;
+      this.buildGhostPointerId = null;
+      if (this.renderer.buildMode) {
+        this.commitBuildPlacementAt(pos.x, pos.y, e.pointerType === 'touch');
+      }
+      return;
+    }
+
     if (this.isPanning) {
       this.isPanning = false;
       this.updateCursor();
@@ -451,6 +448,68 @@ export class InputController {
       this.holdRaf = 0;
     }
     this.renderer.holdRing = null;
+  }
+
+  private updateBuildGhostAt(sx: number, sy: number, isTouch: boolean, forcePreview: boolean) {
+    if (!this.renderer.buildMode) return;
+    // Slight upward offset on touch so the user's finger doesn't hide the building footprint
+    const w = this.renderer.screenToWorld(sx, isTouch ? sy - 34 : sy);
+    const tx = Math.floor(w.tx);
+    const ty = Math.floor(w.ty);
+    const buildType = this.renderer.buildMode.type;
+    const project = this.renderer.getResumableBuildProject(buildType, tx, ty);
+    this.renderer.buildMode.hoverTx = project?.tx ?? tx;
+    this.renderer.buildMode.hoverTy = project?.ty ?? ty;
+    const issue = this.renderer.getBuildPlacementIssue(buildType, tx, ty);
+    const hint = this.getBuildHint(buildType, tx, ty);
+    this.renderer.buildMode.issue = issue;
+    this.renderer.buildMode.hint = hint;
+    this.renderer.buildMode.labelWidth = this.renderer.getBuildPreviewLabelWidth(issue ?? hint ?? 'Valid placement');
+    this.updateBuildPreview(issue, hint, forcePreview);
+  }
+
+  private commitBuildPlacementAt(sx: number, sy: number, isTouch: boolean) {
+    if (!this.renderer.buildMode) return;
+    this.updateBuildGhostAt(sx, sy, isTouch, true);
+    const { type: buildType, hoverTx: tx, hoverTy: ty, issue } = this.renderer.buildMode;
+    if (issue) return; // Stay in build mode with red reason label so user can drag to a valid tile
+    const project = this.renderer.getResumableBuildProject(buildType, tx, ty);
+    const unitIds = Array.from(this.renderer.selectedUnitIds);
+    if (project) {
+      this.cb.send({ type: 'cmd_repair', unitIds, buildingId: project.id });
+    } else {
+      this.cb.send({ type: 'cmd_build', unitIds, buildingType: buildType, tx, ty });
+    }
+    this.cb.onSfx('build_start');
+    this.renderer.buildMode = null;
+    this.cb.onBuildPlaced();
+    this.updateCursor();
+  }
+
+  private playIdleStartupCue(unitIds: string[]) {
+    const snap = this.renderer.getSnapshot();
+    if (!snap) return;
+    const pid = this.cb.getPlayerId();
+    const age = snap.players.find((p) => p.id === pid)?.age ?? 0;
+    const idleUnits = snap.units.filter((u) => unitIds.includes(u.id) && u.state === 'idle');
+    if (idleUnits.length === 0) return;
+    if (idleUnits.some((u) => u.type === 'helicopter')) {
+      this.cb.onSfx('start_rotor');
+    } else if (
+      idleUnits.some(
+        (u) =>
+          u.type === 'fighter' ||
+          u.type === 'bomber' ||
+          u.type === 'recon_plane' ||
+          u.type === 'siege' ||
+          u.type === 'anti_air' ||
+          (age >= 5 && (u.type === 'cavalry' || u.type === 'light_cavalry')),
+      )
+    ) {
+      this.cb.onSfx('start_engine');
+    } else if (idleUnits.some((u) => UNITS[u.type]?.isNaval)) {
+      this.cb.onSfx('start_sail');
+    }
   }
 
   private getBuildHint(type: BuildingType, tx: number, ty: number): string | null {
@@ -563,10 +622,18 @@ export class InputController {
     const snap = this.renderer.getSnapshot();
     const map = this.cb.getMapData();
     if (!pid || !snap || !map) return;
-    const unitIds = Array.from(this.renderer.selectedUnitIds);
-    if (unitIds.length === 0) return;
-
     const w = this.renderer.screenToWorld(sx, sy);
+    const unitIds = Array.from(this.renderer.selectedUnitIds);
+    if (unitIds.length === 0) {
+      if (this.renderer.selectedBuildingId) {
+        const selB = snap.buildings.find((b) => b.id === this.renderer.selectedBuildingId && b.ownerId === pid);
+        if (selB && BUILDINGS[selB.type].trains.length > 0) {
+          this.cb.send({ type: 'cmd_set_rally', buildingId: selB.id, x: w.tx, y: w.ty });
+          this.cb.onSfx('rally_order');
+        }
+      }
+      return;
+    }
 
     // 1. Enemy unit hit -> attack (only visible, non-stealthed enemy units)
     const enemyUnit = this.renderer.getInterpolatedUnits().find(
@@ -577,8 +644,12 @@ export class InputController {
         Math.hypot(iu.x - w.tx, iu.y - w.ty) <= 0.75,
     );
     if (enemyUnit) {
+      const launchingCarrier = snap.units.some(
+        (u) => unitIds.includes(u.id) && u.type === 'aircraft_carrier' && (u.storedAircraftIds?.length ?? 0) > 0,
+      );
       this.cb.send({ type: 'cmd_attack', unitIds, targetId: enemyUnit.state.id });
-      this.cb.onSfx('attack_order');
+      this.cb.onSfx(launchingCarrier ? 'carrier_launch' : 'attack_order');
+      this.playIdleStartupCue(unitIds);
       this.cb.onWarAction();
       return;
     }
@@ -588,13 +659,41 @@ export class InputController {
       (b) => b.ownerId !== pid && w.tx >= b.tx && w.tx < b.tx + b.size && w.ty >= b.ty && w.ty < b.ty + b.size,
     );
     if (enemyBldg) {
+      const launchingCarrier = snap.units.some(
+        (u) => unitIds.includes(u.id) && u.type === 'aircraft_carrier' && (u.storedAircraftIds?.length ?? 0) > 0,
+      );
       this.cb.send({ type: 'cmd_attack', unitIds, targetId: enemyBldg.id });
-      this.cb.onSfx('attack_order');
+      this.cb.onSfx(launchingCarrier ? 'carrier_launch' : 'attack_order');
+      this.playIdleStartupCue(unitIds);
       this.cb.onWarAction();
       return;
     }
 
-    // 2b. Own Transport Ship hit -> embark selected land units
+    // 2b. Own Aircraft Carrier hit with selected aircraft -> rebase/dock onto carrier
+    const selectedAirIds = this.renderer
+      .getInterpolatedUnits()
+      .filter((iu) => unitIds.includes(iu.state.id) && UNITS[iu.state.type]?.isFlying)
+      .map((iu) => iu.state.id);
+    if (selectedAirIds.length > 0) {
+      const ownCarrier = this.renderer.getInterpolatedUnits().find(
+        (iu) => iu.state.ownerId === pid && iu.state.type === 'aircraft_carrier' && Math.hypot(iu.x - w.tx, iu.y - w.ty) <= 1.1,
+      );
+      if (ownCarrier) {
+        this.cb.send({ type: 'cmd_rebase', unitIds: selectedAirIds, targetId: ownCarrier.state.id });
+        this.cb.onSfx('rally_order');
+        return;
+      }
+      const ownAirbase = snap.buildings.find(
+        (b) => b.ownerId === pid && b.type === 'airbase' && b.built && w.tx >= b.tx && w.tx < b.tx + b.size && w.ty >= b.ty && w.ty < b.ty + b.size,
+      );
+      if (ownAirbase) {
+        this.cb.send({ type: 'cmd_rebase', unitIds: selectedAirIds, targetId: ownAirbase.id });
+        this.cb.onSfx('rally_order');
+        return;
+      }
+    }
+
+    // 2c. Own Transport Ship hit -> embark selected land units
     const ownTransport = this.renderer.getInterpolatedUnits().find(
       (iu) => iu.state.ownerId === pid && iu.state.type === 'transport_ship' && Math.hypot(iu.x - w.tx, iu.y - w.ty) <= 0.9,
     );
@@ -671,6 +770,7 @@ export class InputController {
     // 5. Move order
     this.cb.send({ type: 'cmd_move', unitIds, x: Math.max(0.5, Math.min(map.width - 0.5, w.tx)), y: Math.max(0.5, Math.min(map.height - 0.5, w.ty)) });
     this.cb.onSfx('move_order');
+    this.playIdleStartupCue(unitIds);
   }
 
   // Helper used by renderer if needed

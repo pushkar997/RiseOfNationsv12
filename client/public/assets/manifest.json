@@ -331,11 +331,11 @@
     "caravan": {
       "default": {
         "src": "units/caravan.webp",
-        "scale": 1.2
+        "scale": 1.0
       },
       "industrial-modern": {
         "src": "units/caravan_modern.webp",
-        "scale": 1.22
+        "scale": 1.0
       }
     },
     "warship": {

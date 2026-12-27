@@ -15,8 +15,9 @@
     "start": "node server/dist/server/src/index.js",
     "test:sim": "node --import tsx server/tests/simulation.test.ts",
     "test:ws": "node --import tsx server/tests/ws.test.ts",
-    "test": "npm run test:sim && npm run test:ws",
-    "typecheck": "npm run typecheck --workspace=server && npm run typecheck --workspace=client"
+    "test": "npm run test:sim && npm run test:ws && npm run test:tree",
+    "typecheck": "npm run typecheck --workspace=server && npm run typecheck --workspace=client",
+    "test:tree": "node --import tsx server/tests/entityTree.test.ts"
   },
   "devDependencies": {
     "qrcode-terminal": "^0.12.0",

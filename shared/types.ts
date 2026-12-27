@@ -167,7 +167,13 @@ export interface UnitState {
   waterNodeId?: string;
   /** Submarine: elapsedSec until post-firing stealth reveal expires. */
   revealUntil?: number;
-  /** Aircraft fuel (seconds of sortie remaining) and capacity. */
+  /** Assigned friendly Airbase or Aircraft Carrier ID for aircraft. */
+  homeId?: string;
+  /** Aircraft Carrier unit ID when this aircraft is docked/stored aboard a carrier. */
+  storedOnCarrierId?: string;
+  /** Aircraft IDs currently docked/stored aboard this Aircraft Carrier (up to 3). */
+  storedAircraftIds?: string[];
+    /** Aircraft fuel (seconds of sortie remaining) and capacity. */
   fuel?: number;
   maxFuel?: number;
   /** Fighter/Recon Patrol center & orbit angle. */
@@ -449,6 +455,10 @@ export type ClientMessage =
   | { type: 'cmd_market'; action: 'buy' | 'sell'; resource: TradeResourceId; amount: number }
   | { type: 'cmd_launch_missile'; siloId: string; kind: 'cruise' | 'nuke'; x: number; y: number }
   | { type: 'cmd_air_strike'; unitIds: string[]; x: number; y: number }
+  | { type: 'cmd_set_rally'; buildingId: string; x: number; y: number }
+  | { type: 'cmd_rebase'; unitIds: string[]; targetId: string }
+  | { type: 'cmd_carrier_train'; carrierId: string; unitType: 'fighter' | 'recon_plane' }
+  | { type: 'cmd_carrier_launch'; carrierId: string; x?: number; y?: number }
   | { type: 'cmd_patrol'; unitIds: string[]; x: number; y: number }
   | { type: 'cmd_escort'; unitIds: string[]; targetId: string }
   | { type: 'cmd_unit_ability'; unitId: string; ability: UnitAbilityId; targetId?: string; x?: number; y?: number }

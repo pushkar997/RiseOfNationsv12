@@ -7,6 +7,12 @@ export type SfxEvent =
   | 'unit_select'
   | 'move_order'
   | 'attack_order'
+  | 'escort_order'
+  | 'rally_order'
+  | 'carrier_launch'
+  | 'start_rotor'
+  | 'start_engine'
+  | 'start_sail'
   | 'build_start'
   | 'build_hammer'
   | 'build_complete'
@@ -732,7 +738,16 @@ export class AudioEngine {
     if (kind === 'city_alarm' && nowMs - this.lastAlarmAt < 15000) return;
     if (kind === 'build_hammer' && nowMs - this.lastHammerAt < 460) return;
     const last = this.lastSfxByKind.get(kind) ?? 0;
-    const minGap = kind === 'melee_hit' || kind === 'arrow_shot' ? 95 : kind === 'musket_shot' ? 85 : kind === 'cannon_boom' ? 160 : 40;
+    const minGap =
+      kind === 'start_rotor' || kind === 'start_engine' || kind === 'start_sail'
+        ? 3500
+        : kind === 'melee_hit' || kind === 'arrow_shot'
+        ? 95
+        : kind === 'musket_shot'
+        ? 85
+        : kind === 'cannon_boom'
+        ? 160
+        : 40;
     if (nowMs - last < minGap) return;
     if (this.activeSfxCount >= this.maxPolyphony) return;
 
@@ -759,11 +774,40 @@ export class AudioEngine {
         this.tone(680 * pitch, 820 * pitch, 0.065, 'sine', 0.2, t);
         break;
       case 'move_order':
-        this.tone(440 * pitch, 554 * pitch, 0.09, 'triangle', 0.22, t);
+        this.tone(420 * pitch, 540 * pitch, 0.075, 'triangle', 0.18, t);
         break;
       case 'attack_order':
-        this.tone(240 * pitch, 140 * pitch, 0.12, 'sawtooth', 0.25, t);
-        this.noise(0.08, 1200 * pitch, 'bandpass', 0.18, t);
+        this.tone(250 * pitch, 145 * pitch, 0.11, 'sawtooth', 0.2, t);
+        this.noise(0.07, 1300 * pitch, 'bandpass', 0.14, t);
+        break;
+      case 'escort_order':
+        this.tone(520 * pitch, 580 * pitch, 0.06, 'sine', 0.15, t);
+        this.tone(660 * pitch, 720 * pitch, 0.07, 'sine', 0.14, t + 0.065);
+        break;
+      case 'rally_order':
+        this.tone(392 * pitch, 587 * pitch, 0.08, 'triangle', 0.16, t);
+        this.tone(784 * pitch, 740 * pitch, 0.09, 'sine', 0.11, t + 0.06);
+        break;
+      case 'carrier_launch':
+        this.noise(0.22, 950 * pitch, 'bandpass', 0.16, t);
+        this.tone(220 * pitch, 520 * pitch, 0.2, 'sawtooth', 0.09, t);
+        break;
+      case 'start_rotor':
+        // Faint, brief helicopter rotor chop startup (never constant)
+        for (let i = 0; i < 4; i++) {
+          this.noise(0.032, 340 + i * 55, 'bandpass', 0.075, t + i * 0.055);
+        }
+        this.tone(92 * pitch, 118 * pitch, 0.2, 'triangle', 0.055, t);
+        break;
+      case 'start_engine':
+        // Faint, brief engine hum startup for planes/tanks/vehicles
+        this.tone(88 * pitch, 132 * pitch, 0.18, 'sawtooth', 0.05, t);
+        this.noise(0.14, 520 * pitch, 'bandpass', 0.055, t + 0.02);
+        break;
+      case 'start_sail':
+        // Faint sail snap / water rush when ship gets underway
+        this.noise(0.16, 780 * pitch, 'bandpass', 0.065, t);
+        this.tone(180 * pitch, 135 * pitch, 0.1, 'sine', 0.04, t);
         break;
       case 'build_start':
         this.tone(190 * pitch, 120 * pitch, 0.09, 'square', 0.16, t);

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BUILDINGS, UNITS } from '../../shared/gameData';
+import { BUILDINGS, TILE_PX, UNITS } from '../../shared/gameData';
+import { getPlayerAirCapacity } from '../../shared/entityTree';
 import type {
   BuildingType,
   ClientMessage,
@@ -36,6 +37,12 @@ export function App() {
   const [snapshot, setSnapshot] = useState<GameSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [navExpanded, setNavExpanded] = useState(true);
+  const researchCycleRef = useRef(0);
+  const militaryCycleRef = useRef(0);
+  const airCycleRef = useRef(0);
+  const navyCycleRef = useRef(0);
+  const cityCycleRef = useRef(0);
 
   const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>([]);
   const [selectedBuildingId, setSelectedBuildingId] = useState<string | null>(null);
@@ -321,7 +328,9 @@ export function App() {
     setTargetActive(null);
     if (rendererRef.current) {
       rendererRef.current.targetMode = null;
-      rendererRef.current.buildMode = type ? { type, hoverTx: 0, hoverTy: 0, issue: null, hint: null } : null;
+      const initTx = Math.max(0, Math.floor(rendererRef.current.camera.x / TILE_PX));
+      const initTy = Math.max(0, Math.floor(rendererRef.current.camera.y / TILE_PX));
+      rendererRef.current.buildMode = type ? { type, hoverTx: initTx, hoverTy: initTy, issue: null, hint: null } : null;
     }
   };
 
@@ -362,6 +371,133 @@ export function App() {
     rendererRef.current?.centerOnTile(chosen.x, chosen.y);
   };
 
+  const jumpToResearch = () => {
+    if (!snapshot || !playerId) return;
+    const researchBldgs = snapshot.buildings.filter(
+      (b) => b.ownerId === playerId && b.built && (b.type === 'university' || b.type === 'library'),
+    );
+    if (researchBldgs.length === 0) {
+      setTechOpen(true);
+      return;
+    }
+    const picked = researchBldgs[researchCycleRef.current % researchBldgs.length];
+    researchCycleRef.current = (researchCycleRef.current + 1) % researchBldgs.length;
+    rendererRef.current!.selectedUnitIds.clear();
+    rendererRef.current!.selectedBuildingId = picked.id;
+    rendererRef.current!.centerOnTile(picked.tx + picked.size * 0.5, picked.ty + picked.size * 0.5);
+    setSelectedUnitIds([]);
+    setSelectedBuildingId(picked.id);
+    audioEngine.play('ui_click');
+    if (picked.type === 'library') setTechOpen(true);
+  };
+
+  const jumpToMilitary = () => {
+    if (!snapshot || !playerId) return;
+    const milBldgs = snapshot.buildings.filter(
+      (b) => b.ownerId === playerId && b.built && (b.type === 'barracks' || b.type === 'stable' || b.type === 'siege_factory' || b.type === 'fort'),
+    );
+    const landArmy = snapshot.units.filter(
+      (u) => u.ownerId === playerId && UNITS[u.type].isCombat && !UNITS[u.type].isNaval && !UNITS[u.type].isFlying && !u.garrisonedIn,
+    );
+    if (milBldgs.length > 0 && (militaryCycleRef.current % (milBldgs.length + (landArmy.length > 0 ? 1 : 0))) < milBldgs.length) {
+      const idx = militaryCycleRef.current % milBldgs.length;
+      militaryCycleRef.current++;
+      const b = milBldgs[idx];
+      rendererRef.current!.selectedUnitIds.clear();
+      rendererRef.current!.selectedBuildingId = b.id;
+      rendererRef.current!.centerOnTile(b.tx + b.size * 0.5, b.ty + b.size * 0.5);
+      setSelectedUnitIds([]);
+      setSelectedBuildingId(b.id);
+      audioEngine.play('ui_click');
+    } else if (landArmy.length > 0) {
+      militaryCycleRef.current++;
+      const ids = landArmy.map((u) => u.id);
+      rendererRef.current!.selectedUnitIds = new Set(ids);
+      rendererRef.current!.selectedBuildingId = null;
+      rendererRef.current!.centerOnTile(landArmy[0].x, landArmy[0].y);
+      setSelectedUnitIds(ids);
+      setSelectedBuildingId(null);
+      audioEngine.play('unit_select');
+    }
+  };
+
+  const jumpToAirForce = () => {
+    if (!snapshot || !playerId) return;
+    const airHomes: Array<{ kind: 'bldg'; id: string; x: number; y: number } | { kind: 'unit'; id: string; x: number; y: number }> = [
+      ...snapshot.buildings
+        .filter((b) => b.ownerId === playerId && b.type === 'airbase' && b.built)
+        .map((b) => ({ kind: 'bldg' as const, id: b.id, x: b.tx + b.size * 0.5, y: b.ty + b.size * 0.5 })),
+      ...snapshot.units
+        .filter((u) => u.ownerId === playerId && u.type === 'aircraft_carrier')
+        .map((u) => ({ kind: 'unit' as const, id: u.id, x: u.x, y: u.y })),
+    ];
+    if (airHomes.length === 0) {
+      showToast('No Airbase or Aircraft Carrier built yet');
+      return;
+    }
+    const picked = airHomes[airCycleRef.current % airHomes.length];
+    airCycleRef.current = (airCycleRef.current + 1) % airHomes.length;
+    if (picked.kind === 'bldg') {
+      rendererRef.current!.selectedUnitIds.clear();
+      rendererRef.current!.selectedBuildingId = picked.id;
+      setSelectedUnitIds([]);
+      setSelectedBuildingId(picked.id);
+    } else {
+      rendererRef.current!.selectedUnitIds = new Set([picked.id]);
+      rendererRef.current!.selectedBuildingId = null;
+      setSelectedUnitIds([picked.id]);
+      setSelectedBuildingId(null);
+    }
+    rendererRef.current!.centerOnTile(picked.x, picked.y);
+    audioEngine.play('unit_select');
+  };
+
+  const jumpToNavy = () => {
+    if (!snapshot || !playerId) return;
+    const docks = snapshot.buildings.filter((b) => b.ownerId === playerId && b.type === 'dock' && b.built);
+    const ships = snapshot.units.filter((u) => u.ownerId === playerId && UNITS[u.type].isNaval);
+    const total = docks.length + (ships.length > 0 ? 1 : 0);
+    if (total === 0) {
+      showToast('No Dock or ships built yet');
+      return;
+    }
+    const slot = navyCycleRef.current % total;
+    navyCycleRef.current++;
+    if (slot < docks.length) {
+      const d = docks[slot];
+      rendererRef.current!.selectedUnitIds.clear();
+      rendererRef.current!.selectedBuildingId = d.id;
+      rendererRef.current!.centerOnTile(d.tx + d.size * 0.5, d.ty + d.size * 0.5);
+      setSelectedUnitIds([]);
+      setSelectedBuildingId(d.id);
+      audioEngine.play('ui_click');
+    } else {
+      const ids = ships.map((s) => s.id);
+      rendererRef.current!.selectedUnitIds = new Set(ids);
+      rendererRef.current!.selectedBuildingId = null;
+      rendererRef.current!.centerOnTile(ships[0].x, ships[0].y);
+      setSelectedUnitIds(ids);
+      setSelectedBuildingId(null);
+      audioEngine.play('unit_select');
+    }
+  };
+
+  const jumpToCitiesEconomy = () => {
+    if (!snapshot || !playerId) return;
+    const econBldgs = snapshot.buildings.filter(
+      (b) => b.ownerId === playerId && b.built && (b.type === 'city' || b.type === 'market'),
+    );
+    if (econBldgs.length === 0) return;
+    const picked = econBldgs[cityCycleRef.current % econBldgs.length];
+    cityCycleRef.current = (cityCycleRef.current + 1) % econBldgs.length;
+    rendererRef.current!.selectedUnitIds.clear();
+    rendererRef.current!.selectedBuildingId = picked.id;
+    rendererRef.current!.centerOnTile(picked.tx + picked.size * 0.5, picked.ty + picked.size * 0.5);
+    setSelectedUnitIds([]);
+    setSelectedBuildingId(picked.id);
+    audioEngine.play('ui_click');
+  };
+
   if (!mapData || !snapshot || !me) {
     return (
       <Lobby
@@ -400,66 +536,155 @@ export function App() {
         send={send}
       />
 
-      {/* Tablet-first Left-edge Quick Pills */}
-      <div className="pointer-events-auto fixed left-2.5 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2 overflow-visible">
-        <button
-          onClick={selectIdleCitizen}
-          className="hud-panel hud-btn px-3 py-2 rounded-xl text-[11px] font-bold text-amber-200 flex items-center gap-2 whitespace-nowrap shadow-lg shrink-0"
-          title="Cycle through citizens (idle first)"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" className="shrink-0">
-            <circle cx="12" cy="8" r="3.6" fill="#fde68a" />
-            <path d="M5.5 20C5.5 15.6 8.4 13 12 13C15.6 13 18.5 15.6 18.5 20" stroke="#fde68a" strokeWidth="2.1" strokeLinecap="round" />
-          </svg>
-          <span className="tabular-nums">
-            <span className="hidden sm:inline">Citizen </span>
-            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 text-[10px]">
-              {snapshot.units.filter((u) => u.ownerId === me.id && u.type === 'citizen').length}
-            </span>
-          </span>
-        </button>
-        {snapshot.buildings.some((b) => b.ownerId === me.id && !b.built) && (
-          <button
-            onClick={jumpToUnfinished}
-            className="hud-panel hud-btn px-3 py-2 rounded-xl text-[11px] font-bold text-amber-300 ring-1 ring-amber-400/70 flex items-center gap-2 whitespace-nowrap shadow-lg shrink-0"
-            title="Cycle unfinished projects; each project keeps its building ID and progress"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" className="shrink-0">
-              <path d="M14 4L20 10L16 14L10 8L14 4Z" fill="#fbbf24" />
-              <path d="M10.5 10.5L4 17L7 20L13.5 13.5" stroke="#fde68a" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            <span className="tabular-nums">
-              <span className="hidden sm:inline">Unbuilt </span>
-              <span className="px-1.5 py-0.5 rounded-md bg-amber-500/25 text-amber-200 text-[10px]">
-                {snapshot.buildings.filter((b) => b.ownerId === me.id && !b.built).length}
+      {/* Expanded Collapsible Left Quick-Navigation Rail */}
+      {(() => {
+        const myCitizens = snapshot.units.filter((u) => u.ownerId === me.id && u.type === 'citizen');
+        const unbuiltCount = snapshot.buildings.filter((b) => b.ownerId === me.id && !b.built).length;
+        const researchBldgs = snapshot.buildings.filter(
+          (b) => b.ownerId === me.id && b.built && (b.type === 'university' || b.type === 'library'),
+        );
+        const scholarsNeeded = snapshot.buildings
+          .filter((b) => b.ownerId === me.id && b.built && b.type === 'university')
+          .some((b) => b.scholarsAssigned < 7);
+        const combatCount = snapshot.units.filter(
+          (u) => u.ownerId === me.id && UNITS[u.type].isCombat && !UNITS[u.type].isNaval && !UNITS[u.type].isFlying,
+        ).length;
+        const airCap = getPlayerAirCapacity(snapshot, me);
+        const airFull = airCap.cap > 0 && airCap.used >= airCap.cap;
+        const navalCount = snapshot.units.filter((u) => u.ownerId === me.id && UNITS[u.type].isNaval).length;
+        const cityCount = snapshot.buildings.filter((b) => b.ownerId === me.id && b.type === 'city' && b.built).length;
+
+        return (
+          <div className="pointer-events-auto fixed left-2.5 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-1.5 overflow-visible">
+            <button
+              onClick={() => setNavExpanded((v) => !v)}
+              className="hud-panel hud-btn px-2.5 py-1 rounded-lg text-[10px] font-bold text-stone-300 flex items-center justify-between gap-2 shadow"
+              title={navExpanded ? 'Collapse Empire Quick-Nav' : 'Expand Empire Quick-Nav'}
+            >
+              <span className="uppercase tracking-wider">{navExpanded ? 'Empire' : 'Nav'}</span>
+              <span>{navExpanded ? '◀' : '▶'}</span>
+            </button>
+
+            {/* 1. Idle Citizens */}
+            <button
+              onClick={selectIdleCitizen}
+              className={`hud-panel hud-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-amber-200 flex items-center justify-between gap-2 whitespace-nowrap shadow-lg ${
+                idleCitizens.length > 0 ? 'ring-1 ring-amber-400/60' : ''
+              }`}
+              title="Cycle citizens (idle first)"
+            >
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden="true">👷</span>
+                {navExpanded && <span className="hidden sm:inline">Citizens</span>}
               </span>
-            </span>
-          </button>
-        )}
-        <button
-          onClick={selectAllArmy}
-          className="hud-panel hud-btn px-3 py-2 rounded-xl text-[11px] font-bold text-red-200 flex items-center gap-2 whitespace-nowrap shadow-lg shrink-0"
-          title="Select All Army"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" className="shrink-0">
-            <path d="M5 19L19 5M19 19L5 5" stroke="#f87171" strokeWidth="2.2" strokeLinecap="round" />
-          </svg>
-          <span className="hidden sm:inline">Army</span>
-        </button>
-        <button
-          onClick={() => {
-            const cap = snapshot.buildings.find((b) => b.ownerId === me.id && b.type === 'city');
-            if (cap) rendererRef.current?.centerOnTile(cap.tx + 1, cap.ty + 1, 1.05);
-          }}
-          className="hud-panel hud-btn px-3 py-2 rounded-xl text-[11px] font-bold text-sky-200 flex items-center gap-2 whitespace-nowrap shadow-lg shrink-0"
-          title="Jump to Capital"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" className="shrink-0">
-            <path d="M12 3L14.8 8.8L21 9.6L16.4 14L17.6 20.2L12 17.1L6.4 20.2L7.6 14L3 9.6L9.2 8.8L12 3Z" fill="#7dd3fc" />
-          </svg>
-          <span className="hidden sm:inline">Capital</span>
-        </button>
-      </div>
+              <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 text-[10px] tabular-nums">
+                {idleCitizens.length > 0 ? `${idleCitizens.length} idle` : myCitizens.length}
+              </span>
+            </button>
+
+            {/* 2. Unfinished / Unbuilt */}
+            {unbuiltCount > 0 && (
+              <button
+                onClick={jumpToUnfinished}
+                className="hud-panel hud-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-amber-300 ring-1 ring-amber-400/70 flex items-center justify-between gap-2 whitespace-nowrap shadow-lg"
+                title="Cycle unfinished buildings"
+              >
+                <span className="flex items-center gap-1.5">
+                  <span aria-hidden="true">⚒</span>
+                  {navExpanded && <span className="hidden sm:inline">Unbuilt</span>}
+                </span>
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-500/25 text-amber-200 text-[10px] tabular-nums">
+                  {unbuiltCount}
+                </span>
+              </button>
+            )}
+
+            {/* 3. Research / Knowledge */}
+            <button
+              onClick={jumpToResearch}
+              className={`hud-panel hud-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-sky-200 flex items-center justify-between gap-2 whitespace-nowrap shadow-lg ${
+                scholarsNeeded ? 'ring-1 ring-sky-400/60' : ''
+              }`}
+              title="Cycle University / Library & open Research"
+            >
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden="true">📜</span>
+                {navExpanded && <span className="hidden sm:inline">Research</span>}
+              </span>
+              <span className="px-1.5 py-0.5 rounded-md bg-sky-500/20 text-sky-200 text-[10px] tabular-nums">
+                {researchBldgs.length > 0 ? `${me.totalTechsCount}/28` : 'Open'}
+              </span>
+            </button>
+
+            {/* 4. Military */}
+            <button
+              onClick={jumpToMilitary}
+              onDoubleClick={selectAllArmy}
+              className="hud-panel hud-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-red-200 flex items-center justify-between gap-2 whitespace-nowrap shadow-lg"
+              title="Cycle Military buildings & land armies (double-click to select all army)"
+            >
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden="true">⚔</span>
+                {navExpanded && <span className="hidden sm:inline">Military</span>}
+              </span>
+              <span className="px-1.5 py-0.5 rounded-md bg-red-500/20 text-red-200 text-[10px] tabular-nums">
+                {combatCount}
+              </span>
+            </button>
+
+            {/* 5. Air Force */}
+            <button
+              onClick={jumpToAirForce}
+              className={`hud-panel hud-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center justify-between gap-2 whitespace-nowrap shadow-lg ${
+                airFull ? 'text-amber-200 ring-1 ring-amber-400/70' : 'text-cyan-200'
+              }`}
+              title={airFull ? 'Air hangar full — build Airbase or Carrier' : 'Cycle Airbases & Aircraft Carriers'}
+            >
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden="true">✈</span>
+                {navExpanded && <span className="hidden sm:inline">Air Force</span>}
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] tabular-nums ${
+                  airFull ? 'bg-amber-500/25 text-amber-200' : 'bg-cyan-500/20 text-cyan-200'
+                }`}
+              >
+                {airCap.used}/{airCap.cap}
+              </span>
+            </button>
+
+            {/* 6. Navy */}
+            <button
+              onClick={jumpToNavy}
+              className="hud-panel hud-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-blue-200 flex items-center justify-between gap-2 whitespace-nowrap shadow-lg"
+              title="Cycle Docks & naval fleets"
+            >
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden="true">⚓</span>
+                {navExpanded && <span className="hidden sm:inline">Navy</span>}
+              </span>
+              <span className="px-1.5 py-0.5 rounded-md bg-blue-500/20 text-blue-200 text-[10px] tabular-nums">
+                {navalCount}
+              </span>
+            </button>
+
+            {/* 7. Cities / Economy */}
+            <button
+              onClick={jumpToCitiesEconomy}
+              className="hud-panel hud-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-emerald-200 flex items-center justify-between gap-2 whitespace-nowrap shadow-lg"
+              title="Cycle Cities & Markets"
+            >
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden="true">🏛</span>
+                {navExpanded && <span className="hidden sm:inline">Cities</span>}
+              </span>
+              <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-200 text-[10px] tabular-nums">
+                {cityCount}
+              </span>
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Touch friendly camera controls */}
       <div className="pointer-events-auto fixed right-2.5 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-1.5">

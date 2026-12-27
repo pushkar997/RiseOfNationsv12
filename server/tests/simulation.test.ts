@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { AGES, DEV_FREE_FAST_UPGRADES, DEV_FREEZE_BOTS, TICK_DT, UNITS, WONDER_HOLD_SECONDS, getScaledAgeCost } from '../../shared/gameData.js';
+import { hasForestNearby } from '../../shared/entityTree.js';
 import { runBotAI } from '../src/ai.js';
 import { GameSimulation } from '../src/simulation.js';
 
@@ -123,6 +124,7 @@ console.log('Running Epochs of Dominion headless simulation tests...');
         const terrain = sim.mapData.tiles[y * sim.mapData.width + x];
         if (terrain === 'water' || terrain === 'bridge' || terrain === 'mountain') continue;
         if (sim.territory[y * sim.mapData.width + x] !== 'p1') continue;
+        if (!hasForestNearby(sim.mapData, x, y, 1, 2)) continue;
         let occupied = false;
         for (const building of sim.buildings.values()) {
           if (x < building.tx + building.size && x + 1 > building.tx && y < building.ty + building.size && y + 1 > building.ty) {

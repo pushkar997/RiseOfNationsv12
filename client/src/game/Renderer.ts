@@ -1,4 +1,5 @@
 import { AGES, DEV_FREE_CREATION, DEV_FREE_FAST_UPGRADES, MAP_HEIGHT, MAP_WIDTH, NATIONS, RARE_RESOURCE_INFO, TILE_PX, BUILDINGS, UNITS, canAfford, getUnitVision } from '../../../shared/gameData';
+import { CARRIER_HANGAR_SLOTS, validateBuildingPlacement } from '../../../shared/entityTree';
 import type {
   BuildingState,
   BuildingType,
@@ -329,79 +330,17 @@ export class GameRenderer {
     if (this.getResumableBuildProject(type, tx, ty)) return null;
     if (!DEV_FREE_FAST_UPGRADES && player.age < def.minAge) return `Requires ${AGES[def.minAge].name} Age`;
     if (type === 'wonder' && !snapshot.wonderVictory) return 'Wonder victory is disabled';
-    if (tx < 0 || ty < 0 || tx + def.size > map.width || ty + def.size > map.height) return 'Outside the map';
-
-    for (let dy = 0; dy < def.size; dy++) {
-      for (let dx = 0; dx < def.size; dx++) {
-        const tile = map.tiles[(ty + dy) * map.width + tx + dx];
-        if (tile === 'water' || tile === 'bridge') return 'Choose solid land';
-        if (type === 'oil_well' && tile !== 'oil_patch') return 'Oil wells must cover an oil deposit';
-        if (tile === 'mountain' && type !== 'mine') return 'Mountains block this footprint';
-      }
-    }
-
-    if (type === 'mine') {
-      let nearMountain = false;
-      for (let dy = -1; dy <= 1 && !nearMountain; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = tx + dx;
-          const ny = ty + dy;
-          if (nx >= 0 && nx < map.width && ny >= 0 && ny < map.height && map.tiles[ny * map.width + nx] === 'mountain') {
-            nearMountain = true;
-            break;
-          }
-        }
-      }
-      if (!nearMountain) return 'Mines need a mountain nearby';
-    }
-
-    if (type === 'dock') {
-      let nearWater = false;
-      for (let dy = -1; dy <= def.size && !nearWater; dy++) {
-        for (let dx = -1; dx <= def.size; dx++) {
-          if (dx >= 0 && dx < def.size && dy >= 0 && dy < def.size) continue;
-          const nx = tx + dx;
-          const ny = ty + dy;
-          if (nx >= 0 && nx < map.width && ny >= 0 && ny < map.height && map.tiles[ny * map.width + nx] === 'water') {
-            nearWater = true;
-            break;
-          }
-        }
-      }
-      if (!nearWater) return 'Docks must be placed adjacent to water';
-    }
-
-    for (const building of snapshot.buildings) {
-      const overlap = tx < building.tx + building.size && tx + def.size > building.tx &&
-        ty < building.ty + building.size && ty + def.size > building.ty;
-      if (overlap) return 'Building footprints cannot overlap';
-    }
-
-    if (type === 'farm') {
-      let nearestCity: BuildingState | null = null;
-      let nearestDistance = Infinity;
-      for (const building of snapshot.buildings) {
-        if (building.ownerId !== player.id || building.type !== 'city') continue;
-        const distance = Math.hypot(building.tx + building.size * 0.5 - (tx + 0.5), building.ty + building.size * 0.5 - (ty + 0.5));
-        if (distance < nearestDistance) {
-          nearestDistance = distance;
-          nearestCity = building;
-        }
-      }
-      if (!nearestCity || nearestDistance > 6.5) return 'Farms must be within 6.5 tiles of your city';
-      let farmCount = 0;
-      const cityX = nearestCity.tx + nearestCity.size * 0.5;
-      const cityY = nearestCity.ty + nearestCity.size * 0.5;
-      for (const building of snapshot.buildings) {
-        if (building.ownerId === player.id && building.type === 'farm' &&
-          Math.hypot(building.tx + building.size * 0.5 - cityX, building.ty + building.size * 0.5 - cityY) <= 6.5) farmCount++;
-      }
-      if (farmCount >= 5) return 'This city already has 5 farms';
-    }
-
-    if (type !== 'city' && type !== 'mine' && type !== 'oil_well' && type !== 'dock' && snapshot.territory[ty * map.width + tx] !== player.id) {
-      return 'Place this building inside your territory';
-    }
+    const placement = validateBuildingPlacement({
+      mapData: map,
+      buildings: snapshot.buildings,
+      territory: snapshot.territory,
+      tx,
+      ty,
+      size: def.size,
+      type,
+      ownerId: player.id,
+    });
+    if (!placement.ok) return placement.reason ?? 'Invalid placement';
     const cost = { ...def.cost };
     const nation = NATIONS[player.nation];
     if ((type === 'library' || type === 'university') && cost.timber) cost.timber = Math.round(cost.timber * nation.libUniTimberMult);
@@ -1210,12 +1149,41 @@ export class GameRenderer {
           ctx.save();
           ctx.translate(cx, cy);
           if (wn.kind === 'fish') {
-            ctx.strokeStyle = 'rgba(186, 230, 253, 0.55)';
-            ctx.lineWidth = 1.4;
-            ctx.beginPath(); ctx.ellipse(0, 0, 13 + wPulse * 1.5, 8 + wPulse, 0, 0, Math.PI * 2); ctx.stroke();
-            ctx.fillStyle = '#e0f2fe';
-            for (const [fx, fy] of [[-5, -2], [3, -3], [0, 3]]) {
-              ctx.beginPath(); ctx.ellipse(fx, fy, 4, 1.8, 0.3, 0, Math.PI * 2); ctx.fill();
+            const seed = (wn.x * 13 + wn.y * 7) * 0.37;
+            // Expanding concentric water ripple rings (lightweight, no shadowBlur)
+            for (let rIdx = 0; rIdx < 2; rIdx++) {
+              const p = (timeSec * 0.45 + rIdx * 0.5 + seed * 0.1) % 1;
+              const rx = 8 + p * 14;
+              const ry = 5 + p * 8.5;
+              ctx.strokeStyle = `rgba(186, 230, 253, ${(0.55 * (1 - p)).toFixed(2)})`;
+              ctx.lineWidth = 1.3;
+              ctx.beginPath();
+              ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+            // 3 shimmering fish silhouettes swimming smoothly in a gentle circle
+            for (let f = 0; f < 3; f++) {
+              const a = timeSec * 1.35 + seed + f * ((Math.PI * 2) / 3);
+              const orbitX = 9.5;
+              const orbitY = 5.6;
+              const fx = Math.cos(a) * orbitX;
+              const fy = Math.sin(a) * orbitY;
+              const heading = Math.atan2(Math.cos(a) * orbitY, -Math.sin(a) * orbitX);
+              ctx.save();
+              ctx.translate(fx, fy);
+              ctx.rotate(heading);
+              ctx.fillStyle = f === 0 ? '#f0f9ff' : '#bae6fd';
+              ctx.beginPath();
+              ctx.ellipse(0, 0, 4.4, 1.75, 0, 0, Math.PI * 2);
+              ctx.fill();
+              // Tiny tail fin
+              ctx.beginPath();
+              ctx.moveTo(-3.8, 0);
+              ctx.lineTo(-6.6, -2.1);
+              ctx.lineTo(-6.6, 2.1);
+              ctx.closePath();
+              ctx.fill();
+              ctx.restore();
             }
           } else if (wn.kind === 'whale') {
             ctx.strokeStyle = 'rgba(125, 211, 252, 0.65)';
@@ -1280,20 +1248,52 @@ export class GameRenderer {
             const y1 = (c1.ty + c1.size * 0.5) * TILE_PX;
             const x2 = (c2.tx + c2.size * 0.5) * TILE_PX;
             const y2 = (c2.ty + c2.size * 0.5) * TILE_PX;
+            ctx.save();
+            ctx.globalAlpha = 0.35;
             ctx.strokeStyle = '#fbbf24';
-            ctx.lineWidth = 3;
-            ctx.setLineDash(ROUTE_DASH);
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([6, 6]);
             ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
             ctx.setLineDash([]);
+            ctx.restore();
+            ctx.save();
+            ctx.globalAlpha = 0.85;
             ctx.fillStyle = '#0f172a';
-            ctx.fillRect((x1 + x2) * 0.5 - 38, (y1 + y2) * 0.5 - 12, 76, 22);
+            ctx.fillRect((x1 + x2) * 0.5 - 36, (y1 + y2) * 0.5 - 10, 72, 19);
             ctx.strokeStyle = '#fbbf24';
-            ctx.strokeRect((x1 + x2) * 0.5 - 38, (y1 + y2) * 0.5 - 12, 76, 22);
+            ctx.lineWidth = 1;
+            ctx.strokeRect((x1 + x2) * 0.5 - 36, (y1 + y2) * 0.5 - 10, 72, 19);
             ctx.fillStyle = '#fde047';
-            ctx.font = 'bold 11px sans-serif';
+            ctx.font = 'bold 10px sans-serif';
             ctx.textAlign = 'center';
             ctx.fillText(`+${iu.state.caravan.wealthPerTick}W / trip`, (x1 + x2) * 0.5, (y1 + y2) * 0.5 + 3);
+            ctx.restore();
           }
+        }
+      }
+
+      // Selected production building rally point indicator (subtle dashed line + flag).
+      if (this.selectedBuildingId) {
+        const selB = snap.buildings.find((b) => b.id === this.selectedBuildingId);
+        if (selB && selB.ownerId === this.myPlayerId && selB.rallyPoint) {
+          const bx = (selB.tx + selB.size * 0.5) * TILE_PX;
+          const by = (selB.ty + selB.size * 0.5) * TILE_PX;
+          const rx = selB.rallyPoint.x * TILE_PX;
+          const ry = selB.rallyPoint.y * TILE_PX;
+          ctx.save();
+          ctx.globalAlpha = 0.6;
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 5]);
+          ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(rx, ry); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 0.9;
+          ctx.strokeStyle = '#e0f2fe';
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(rx, ry - 16); ctx.stroke();
+          ctx.fillStyle = '#38bdf8';
+          ctx.beginPath(); ctx.moveTo(rx, ry - 16); ctx.lineTo(rx + 11, ry - 12); ctx.lineTo(rx, ry - 8); ctx.closePath(); ctx.fill();
+          ctx.restore();
         }
       }
 
@@ -1381,6 +1381,23 @@ export class GameRenderer {
               ctx.strokeRect(propX - 1, propY - 3, 5.5, 5);
             }
             ctx.restore();
+          }
+          // Airbase hangar capacity badge (✈ X/4 or X/5)
+          if (b.built && b.type === 'airbase' && b.ownerId === this.myPlayerId) {
+            const slots = player.techs.special['air_logistics_1'] ? 5 : 4;
+            const assignedAir = snap.units.filter((u) => u.ownerId === b.ownerId && UNITS[u.type]?.isFlying && u.homeId === b.id).length;
+            const isFull = assignedAir >= slots;
+            const abx = px + 2;
+            const aby = py + 2;
+            ctx.fillStyle = 'rgba(12, 18, 30, 0.88)';
+            ctx.fillRect(abx, aby, 36, 13);
+            ctx.strokeStyle = isFull ? '#f59e0b' : '#38bdf8';
+            ctx.lineWidth = 1.1;
+            ctx.strokeRect(abx, aby, 36, 13);
+            ctx.fillStyle = isFull ? '#fde68a' : '#e0f2fe';
+            ctx.font = 'bold 9px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(`✈ ${assignedAir}/${slots}`, abx + 18, aby + 9.5);
           }
           // Lightweight Age/Era tier badge (Roman numeral I..VIII) so buildings clearly show upgrade level
           if (b.built) {
@@ -1610,12 +1627,29 @@ export class GameRenderer {
             ctx.stroke();
           }
         }
+        // Lightweight Aircraft Carrier deck count badge (always visible on friendly carriers, amber when full)
+        if (iu.state.type === 'aircraft_carrier' && isFriendlyUnit) {
+          const storedCount = iu.state.storedAircraftIds?.length ?? 0;
+          const isFull = storedCount >= CARRIER_HANGAR_SLOTS;
+          const bx = ux - 19;
+          const by = uy - 34;
+          ctx.fillStyle = 'rgba(12, 18, 30, 0.88)';
+          ctx.fillRect(bx, by, 38, 13);
+          ctx.strokeStyle = isFull ? '#f59e0b' : storedCount > 0 ? '#38bdf8' : '#64748b';
+          ctx.lineWidth = 1.1;
+          ctx.strokeRect(bx, by, 38, 13);
+          ctx.fillStyle = isFull ? '#fde68a' : '#e0f2fe';
+          ctx.font = 'bold 9px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(`✈ ${storedCount}/${CARRIER_HANGAR_SLOTS}`, ux, by + 9.5);
+        }
       }
 
       // Air units remain above ground silhouettes and use the existing screen-space altitude cue.
       const meAirPlayer = this.myPlayerId ? this.playerById.get(this.myPlayerId) : undefined;
       for (const iu of this.interpUnits.values()) {
         if (!UNITS[iu.state.type]?.isFlying) continue;
+        if (iu.state.storedOnCarrierId) continue;
         const isFriendlyAir = iu.state.ownerId === this.myPlayerId || Boolean(meAirPlayer?.allies.includes(iu.state.ownerId));
         if (!isFriendlyAir && !this.isTileVisible(iu.x, iu.y)) continue;
         if (iu.x < minX - 1 || iu.x > maxX + 1 || iu.y < minY - 1 || iu.y > maxY + 1) continue;
@@ -1763,21 +1797,51 @@ export class GameRenderer {
       ctx.restore();
     }
 
-    // 11. Build placement ghost
+    // 11. Build placement ghost (with clear green/red footprint, corner brackets, forest/shore cue, and label below)
     if (this.buildMode) {
       const def = BUILDINGS[this.buildMode.type];
-      const px = this.buildMode.hoverTx * TILE_PX;
-      const py = this.buildMode.hoverTy * TILE_PX;
+      const btx = this.buildMode.hoverTx;
+      const bty = this.buildMode.hoverTy;
+      const px = btx * TILE_PX;
+      const py = bty * TILE_PX;
       const pw = def.size * TILE_PX;
       const valid = !this.buildMode.issue;
-      ctx.fillStyle = valid ? 'rgba(16, 185, 129, 0.24)' : 'rgba(239, 68, 68, 0.24)';
+
+      // Contextual nearby resource highlight for Woodcutter (forest within 2 tiles)
+      if (this.mapData && this.buildMode.type === 'woodcutter') {
+        const minY = Math.max(0, bty - 2);
+        const maxY = Math.min(this.mapData.height - 1, bty + def.size + 1);
+        const minX = Math.max(0, btx - 2);
+        const maxX = Math.min(this.mapData.width - 1, btx + def.size + 1);
+        ctx.strokeStyle = 'rgba(74, 222, 128, 0.55)';
+        ctx.lineWidth = 1.5;
+        for (let fy = minY; fy <= maxY; fy++) {
+          for (let fx = minX; fx <= maxX; fx++) {
+            if (this.mapData.tiles[fy * this.mapData.width + fx] === 'forest') {
+              ctx.strokeRect(fx * TILE_PX + 2, fy * TILE_PX + 2, TILE_PX - 4, TILE_PX - 4);
+            }
+          }
+        }
+      }
+
+      ctx.fillStyle = valid ? 'rgba(16, 185, 129, 0.28)' : 'rgba(239, 68, 68, 0.30)';
       ctx.strokeStyle = valid ? '#34d399' : '#f87171';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2.6;
       ctx.fillRect(px, py, pw, pw);
       ctx.strokeRect(px, py, pw, pw);
+
+      // Inner dashed border for crisp touch/desktop feedback
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = valid ? 'rgba(167, 243, 208, 0.85)' : 'rgba(254, 202, 202, 0.85)';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(px + 4, py + 4, pw - 8, pw - 8);
+      ctx.restore();
+
       placementLabel = this.buildMode.issue ?? this.buildMode.hint ?? 'Valid placement';
       placementLabelX = ((px + pw * 0.5 - this.camera.x) * this.camera.zoom) + vw * 0.5;
-      placementLabelY = ((py - this.camera.y) * this.camera.zoom) + vh * 0.5 - 27;
+      // Place short reason/hint cleanly right beneath the ghost footprint
+      placementLabelY = ((py + pw - this.camera.y) * this.camera.zoom) + vh * 0.5 + 22;
       placementLabelValid = valid;
     }
 

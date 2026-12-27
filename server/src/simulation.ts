@@ -6,6 +6,10 @@ import {
   DEV_FREE_CREATION,
   DEV_FREE_FAST_UPGRADES,
   FUTURE_TECH_COST,
+  FUTURE_TECH_MAX_LEVEL,
+  FUTURE_TECH_GATHER_BONUS_PER_LEVEL,
+  FUTURE_TECH_COMBAT_BONUS_PER_LEVEL,
+  getFutureTechCost,
   LIBRARY_TRACKS,
   MAP_HEIGHT,
   MAP_WIDTH,
@@ -36,9 +40,17 @@ import {
   getRareResourceSites,
   getWaterResourceNodes,
   RARE_RESOURCE_INFO,
+  getMaxBuildersForBuilding,
+  getMultiBuilderFactor,
   getScaledAgeCost,
   getUnitVision,
 } from '../../shared/gameData.js';
+import {
+  CARRIER_HANGAR_SLOTS,
+  validateBuildingPlacement,
+  getBuildingCaps,
+  ownerAgeOf,
+} from '../../shared/entityTree.js';
 import type {
   AgeIndex,
   AncientRuin,
@@ -52,6 +64,7 @@ import type {
   LobbySettings,
   MapData,
   MarketState,
+  RareResourceKind,
   RareResourceSite,
   MissileProjectile,
   NationId,
@@ -141,6 +154,8 @@ export class GameSimulation {
   roads = new Set<string>(); // "x,y"
   pendingRoadUpdates: RoadTileUpdate[] = [];
   rareResources: RareResourceSite[] = [];
+  /** Test/runtime switch to enforce full production-mode rules even while develop flags are enabled. */
+  productionModeOverride = false;
   waterResources: WaterResourceNode[] = [];
   ancientRuins: AncientRuin[] = [];
   armageddonCount = 10;
@@ -155,6 +170,7 @@ export class GameSimulation {
   private marketDecayTimer = 0;
   private alarmCooldowns = new Map<string, number>(); // playerId -> last alarm elapsedSec
   private caravanSoundCooldown = new Map<string, number>();
+  private carrierScrambleCooldowns = new Map<string, number>(); // carrierId -> next scramble elapsedSec
   private landTileCount = 0;
 
   // ===== Diplomacy (mutual treaties, relations, tribute) =====
@@ -622,6 +638,27 @@ export class GameSimulation {
     return null;
   }
 
+  private validatePlacement(
+    tx: number,
+    ty: number,
+    size: number,
+    type: BuildingType,
+    ownerId: string | null,
+    ignoreTerritory = false,
+  ) {
+    return validateBuildingPlacement({
+      mapData: this.mapData,
+      buildings: this.buildings.values(),
+      territory: this.territory,
+      tx,
+      ty,
+      size,
+      type,
+      ownerId,
+      ignoreTerritory,
+    });
+  }
+
   private canPlaceBuilding(
     tx: number,
     ty: number,
@@ -630,86 +667,7 @@ export class GameSimulation {
     ownerId: string | null,
     ignoreTerritory = false,
   ): boolean {
-    if (tx < 0 || ty < 0 || tx + size > MAP_WIDTH || ty + size > MAP_HEIGHT) return false;
-
-    for (let dy = 0; dy < size; dy++) {
-      for (let dx = 0; dx < size; dx++) {
-        const t = this.mapData.tiles[(ty + dy) * MAP_WIDTH + (tx + dx)];
-        if (t === 'water' || t === 'bridge') return false;
-        if (type === 'mine') {
-          // Mine can be placed ON or adjacent to mountain
-        } else if (type === 'oil_well') {
-          if (t !== 'oil_patch') return false;
-        } else if (t === 'mountain') {
-          return false;
-        }
-        if (t === 'mountain' && type !== 'mine') return false;
-      }
-    }
-
-    // Check Mine adjacency if not directly on mountain
-    if (type === 'mine') {
-      let nearMtn = false;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = tx + dx;
-          const ny = ty + dy;
-          if (nx >= 0 && nx < MAP_WIDTH && ny >= 0 && ny < MAP_HEIGHT) {
-            if (this.mapData.tiles[ny * MAP_WIDTH + nx] === 'mountain') nearMtn = true;
-          }
-        }
-      }
-      if (!nearMtn) return false;
-    }
-
-    // Dock must be placed on land adjacent to water
-    if (type === 'dock' && !this.isWaterAdjacent(tx, ty, size)) {
-      return false;
-    }
-
-    // Overlap check with existing buildings
-    for (const b of this.buildings.values()) {
-      const overlap =
-        tx < b.tx + b.size &&
-        tx + size > b.tx &&
-        ty < b.ty + b.size &&
-        ty + size > b.ty;
-      if (overlap) return false;
-    }
-
-    // Farm cap: max 5 farms per owned city
-    if (ownerId && type === 'farm') {
-      let nearestCity: BuildingState | undefined;
-      let nearestDist = Infinity;
-      for (const b of this.buildings.values()) {
-        if (b.ownerId === ownerId && b.type === 'city') {
-          const c = buildingCenter(b);
-          const d = dist(c.x, c.y, tx + 0.5, ty + 0.5);
-          if (d < nearestDist) {
-            nearestDist = d;
-            nearestCity = b;
-          }
-        }
-      }
-      if (!nearestCity || nearestDist > 6.5) return false;
-      const nc = buildingCenter(nearestCity);
-      let farmCount = 0;
-      for (const b of this.buildings.values()) {
-        if (b.ownerId === ownerId && b.type === 'farm') {
-          const bc = buildingCenter(b);
-          if (dist(bc.x, bc.y, nc.x, nc.y) <= 6.5) farmCount++;
-        }
-      }
-      if (farmCount >= MAX_FARMS_PER_CITY) return false;
-    }
-
-    // Territory check: must build inside own territory unless City, Mine, Oil Well, or Dock (near coast)
-    if (!ignoreTerritory && ownerId && type !== 'city' && type !== 'mine' && type !== 'oil_well' && type !== 'dock') {
-      const tOwner = this.territory[ty * MAP_WIDTH + tx];
-      if (tOwner !== ownerId) return false;
-    }
-
-    return true;
+    return this.validatePlacement(tx, ty, size, type, ownerId, ignoreTerritory).ok;
   }
 
   private getWoodcutterForestBonus(tx: number, ty: number): number {
@@ -761,7 +719,7 @@ export class GameSimulation {
       if (player.techs.military >= 3) mult *= 1.1;
       if (player.techs.military >= 5) mult *= 1.12;
       if (player.techs.military >= 7) mult *= 1.15;
-      mult *= 1 + player.techs.futureTech * 0.08;
+      mult *= 1 + player.techs.futureTech * FUTURE_TECH_COMBAT_BONUS_PER_LEVEL;
     }
     if (type === 'light_infantry' || type === 'heavy_infantry' || type === 'ranged') {
       if (player.techs.special['barracks_drill_1']) mult *= 1.15;
@@ -793,7 +751,7 @@ export class GameSimulation {
       if (player.techs.military >= 4) mult *= 1.12;
       if (player.techs.military >= 6) mult *= 1.15;
       if (player.techs.military >= 7) mult *= 1.15;
-      mult *= 1 + player.techs.futureTech * 0.08;
+      mult *= 1 + player.techs.futureTech * FUTURE_TECH_COMBAT_BONUS_PER_LEVEL;
     }
     if (type === 'light_infantry' || type === 'heavy_infantry' || type === 'ranged') {
       if (player.techs.special['barracks_drill_1']) mult *= 1.15;
@@ -912,6 +870,173 @@ export class GameSimulation {
     return best;
   }
 
+  private getAirHomeCapacity(owner: PlayerState, homeId: string): number {
+    const b = this.buildings.get(homeId);
+    if (b && b.type === 'airbase' && b.built && b.ownerId === owner.id) {
+      return owner.techs.special['air_logistics_1'] ? 5 : 4;
+    }
+    const u = this.units.get(homeId);
+    if (u && u.type === 'aircraft_carrier' && u.ownerId === owner.id) {
+      return CARRIER_HANGAR_SLOTS;
+    }
+    return 0;
+  }
+
+  private countAircraftAssignedToHome(ownerId: string, homeId: string, excludeUnitId?: string): number {
+    let count = 0;
+    for (const u of this.units.values()) {
+      if (u.id === excludeUnitId || u.ownerId !== ownerId || u.isDecoy) continue;
+      if (!UNITS[u.type]?.isFlying) continue;
+      if (u.homeId === homeId || u.storedOnCarrierId === homeId) count++;
+    }
+    return count;
+  }
+
+  private resolveAirHomePos(ownerId: string, homeId?: string): { id: string; x: number; y: number; kind: 'airbase' | 'aircraft_carrier' } | null {
+    if (homeId) {
+      const b = this.buildings.get(homeId);
+      if (b && b.ownerId === ownerId && b.type === 'airbase' && b.built) {
+        const bc = buildingCenter(b);
+        return { id: b.id, x: bc.x, y: bc.y, kind: 'airbase' };
+      }
+      const cu = this.units.get(homeId);
+      if (cu && cu.ownerId === ownerId && cu.type === 'aircraft_carrier') {
+        return { id: cu.id, x: cu.x, y: cu.y, kind: 'aircraft_carrier' };
+      }
+    }
+    return null;
+  }
+
+  private findNearestFriendlyAirHomeWithCapacity(
+    ownerId: string,
+    x: number,
+    y: number,
+    excludeHomeId?: string,
+    excludeUnitId?: string,
+  ): { id: string; x: number; y: number; kind: 'airbase' | 'aircraft_carrier' } | null {
+    const owner = this.players.get(ownerId);
+    if (!owner) return null;
+    let best: { id: string; x: number; y: number; kind: 'airbase' | 'aircraft_carrier' } | null = null;
+    let bestD = Infinity;
+    for (const b of this.buildings.values()) {
+      if (b.id === excludeHomeId || b.ownerId !== ownerId || b.type !== 'airbase' || !b.built) continue;
+      const cap = this.getAirHomeCapacity(owner, b.id);
+      if (this.countAircraftAssignedToHome(ownerId, b.id, excludeUnitId) >= cap) continue;
+      const bc = buildingCenter(b);
+      const d = dist(x, y, bc.x, bc.y);
+      if (d < bestD) { bestD = d; best = { id: b.id, x: bc.x, y: bc.y, kind: 'airbase' }; }
+    }
+    for (const u of this.units.values()) {
+      if (u.id === excludeHomeId || u.ownerId !== ownerId || u.type !== 'aircraft_carrier') continue;
+      const cap = this.getAirHomeCapacity(owner, u.id);
+      if (this.countAircraftAssignedToHome(ownerId, u.id, excludeUnitId) >= cap) continue;
+      const d = dist(x, y, u.x, u.y);
+      if (d < bestD) { bestD = d; best = { id: u.id, x: u.x, y: u.y, kind: 'aircraft_carrier' }; }
+    }
+    return best;
+  }
+
+  private dockOnCarrier(u: UnitState, carrier: UnitState): boolean {
+    if (carrier.type !== 'aircraft_carrier' || carrier.ownerId !== u.ownerId) return false;
+    if (!carrier.storedAircraftIds) carrier.storedAircraftIds = [];
+    if (!carrier.storedAircraftIds.includes(u.id)) {
+      if (carrier.storedAircraftIds.length >= CARRIER_HANGAR_SLOTS) return false;
+      carrier.storedAircraftIds.push(u.id);
+    }
+    u.storedOnCarrierId = carrier.id;
+    u.homeId = carrier.id;
+    u.state = 'idle';
+    u.airStrike = undefined;
+    u.patrolCenter = undefined;
+    u.targetId = undefined;
+    u.targetPos = undefined;
+    u.path = undefined;
+    u.attackMove = false;
+    u.attackMoveTarget = undefined;
+    u.x = carrier.x;
+    u.y = carrier.y;
+    u.vx = 0;
+    u.vy = 0;
+    return true;
+  }
+
+  private undockFromCarrier(u: UnitState) {
+    if (!u.storedOnCarrierId) return;
+    const carrier = this.units.get(u.storedOnCarrierId);
+    if (carrier) {
+      if (carrier.storedAircraftIds) {
+        carrier.storedAircraftIds = carrier.storedAircraftIds.filter((id) => id !== u.id);
+      }
+      u.x = clamp(carrier.x + (Math.random() - 0.5) * 0.4, 0.5, MAP_WIDTH - 0.5);
+      u.y = clamp(carrier.y + (Math.random() - 0.5) * 0.4, 0.5, MAP_HEIGHT - 0.5);
+    }
+    u.storedOnCarrierId = undefined;
+  }
+
+  private handleAirHomeDestroyed(homeId: string, ownerId: string, homePos?: Vec2) {
+    for (const au of Array.from(this.units.values())) {
+      if (au.ownerId !== ownerId || !UNITS[au.type]?.isFlying) continue;
+      if (au.storedOnCarrierId === homeId) {
+        au.storedOnCarrierId = undefined;
+        this.pushEvent({ kind: 'unit_death', x: au.x, y: au.y, ownerId: au.ownerId });
+        this.removeUnit(au);
+        continue;
+      }
+      const linked = au.homeId === homeId || au.airStrike?.originBuildingId === homeId;
+      if (!linked) continue;
+      const alt = this.findNearestFriendlyAirHomeWithCapacity(ownerId, au.x, au.y, homeId, au.id);
+      if (alt) {
+        au.homeId = alt.id;
+        if (au.airStrike && au.airStrike.originBuildingId === homeId) {
+          au.airStrike.originBuildingId = alt.id;
+        }
+        if (au.state === 'idle' || au.state === 'return') {
+          au.state = 'return';
+          au.targetPos = { x: alt.x, y: alt.y };
+        }
+      } else {
+        au.homeId = undefined;
+        if (au.airStrike && au.airStrike.originBuildingId === homeId) {
+          au.airStrike.originBuildingId = '';
+        }
+        if (homePos && au.state === 'idle' && dist(au.x, au.y, homePos.x, homePos.y) <= 2.6) {
+          this.pushEvent({ kind: 'unit_death', x: au.x, y: au.y, ownerId: au.ownerId });
+          this.removeUnit(au);
+        }
+      }
+    }
+  }
+
+  private releaseGarrison(b: BuildingState) {
+    if (!b.garrisonIds || b.garrisonIds.length === 0) return;
+    const bc = buildingCenter(b);
+    let idx = 0;
+    for (const uid of b.garrisonIds) {
+      const gu = this.units.get(uid);
+      if (gu) {
+        gu.garrisonedIn = undefined;
+        const angle = (idx++ / Math.max(1, b.garrisonIds.length)) * Math.PI * 2;
+        gu.x = clamp(bc.x + Math.cos(angle) * (b.size * 0.65 + 0.5), 0.5, MAP_WIDTH - 0.5);
+        gu.y = clamp(bc.y + Math.sin(angle) * (b.size * 0.65 + 0.5), 0.5, MAP_HEIGHT - 0.5);
+        gu.state = 'idle';
+        gu.targetId = undefined;
+        gu.targetPos = undefined;
+        gu.path = undefined;
+      }
+    }
+    b.garrisonIds = [];
+  }
+
+  getActiveRareResourceKinds(playerId: string): Set<RareResourceKind> {
+    const active = new Set<RareResourceKind>();
+    for (const u of this.units.values()) {
+      if (u.ownerId !== playerId || u.type !== 'merchant' || u.state !== 'trade' || !u.merchantSite) continue;
+      const site = this.rareResources.find((rs) => rs.x === u.merchantSite!.x && rs.y === u.merchantSite!.y);
+      if (site) active.add(site.kind);
+    }
+    return active;
+  }
+
   private isSubmarineRevealed(sub: UnitState, owner: PlayerState): boolean {
     if (sub.revealUntil && this.elapsedSec < sub.revealUntil) return true;
     for (const o of this.units.values()) {
@@ -985,12 +1110,12 @@ export class GameSimulation {
   }
 
   private isDevFast(player: PlayerState): boolean {
-    return DEV_FREE_FAST_UPGRADES && !player.isBot;
+    return !this.productionModeOverride && DEV_FREE_FAST_UPGRADES && !player.isBot;
   }
 
   /** Single dev-mode check: free creation waives resource checks and deductions on every production path. */
   private isFreeCreation(): boolean {
-    return DEV_FREE_CREATION;
+    return !this.productionModeOverride && DEV_FREE_CREATION;
   }
 
   private spend(player: PlayerState, cost: PartialResourceBag, devFastApplies = true): boolean {
@@ -1279,6 +1404,7 @@ export class GameSimulation {
         for (const uid of msg.unitIds) {
           const u = this.units.get(uid);
           if (!u || u.ownerId !== playerId || u.garrisonedIn) continue;
+          if (u.storedOnCarrierId) this.undockFromCarrier(u);
           if (u.type === 'caravan') continue; // caravans stay on routes
           if (u.type === 'merchant') {
             const nearRare = this.rareResources.find((s) => dist(s.x + 0.5, s.y + 0.5, clamp(msg.x, 0.5, MAP_WIDTH - 0.5), clamp(msg.y, 0.5, MAP_HEIGHT - 0.5)) <= 2.5);
@@ -1347,6 +1473,7 @@ export class GameSimulation {
         for (const uid of msg.unitIds) {
           const u = this.units.get(uid);
           if (!u || u.ownerId !== playerId || u.garrisonedIn || u.type === 'caravan') continue;
+          if (u.storedOnCarrierId) this.undockFromCarrier(u);
           if (u.type === 'merchant') u.merchantSite = undefined;
           u.state = 'idle';
           u.vx = 0;
@@ -1414,6 +1541,10 @@ export class GameSimulation {
         const targetUnit = this.units.get(msg.targetId);
         const targetBldg = this.buildings.get(msg.targetId);
         if (!targetUnit && !targetBldg) return 'Target not found';
+        for (const uid of msg.unitIds) {
+          const su = this.units.get(uid);
+          if (su && su.ownerId === playerId && su.storedOnCarrierId) this.undockFromCarrier(su);
+        }
         const targetOwner = targetUnit?.ownerId ?? targetBldg?.ownerId;
         if (!targetOwner || targetOwner === playerId) return 'Cannot attack own units';
         if (player.allies.includes(targetOwner)) return 'Cannot attack an ally';
@@ -1448,6 +1579,13 @@ export class GameSimulation {
             orderedCount++;
             continue;
           }
+          if (u.type === 'aircraft_carrier' && u.storedAircraftIds && u.storedAircraftIds.length > 0) {
+            const launched = this.scrambleCarrierFighters(u, player, goal.x, goal.y, CARRIER_HANGAR_SLOTS);
+            if (launched > 0) {
+              orderedCount++;
+              continue;
+            }
+          }
           let route: { path: Vec2[]; target: Vec2 } | undefined;
           if (def.isNaval && dist(u.x, u.y, goal.x, goal.y) > def.range + (targetBldg ? targetBldg.size * 0.5 : 0.25)) {
             const firingRoute = this.findNavalFiringRoute(u, goal, targetBldg ? targetBldg.size * 0.5 : 0.25);
@@ -1481,6 +1619,9 @@ export class GameSimulation {
         if (tx < 0 || tx >= MAP_WIDTH || ty < 0 || ty >= MAP_HEIGHT) return 'Choose a resource on the map';
         const nearWaterNode = this.waterResources.find((wn) => dist(wn.x + 0.5, wn.y + 0.5, tx + 0.5, ty + 0.5) <= 2.5);
         if (nearWaterNode) {
+          if (nearWaterNode.kind === 'oil' && !this.isDevFast(player) && player.age < 5) {
+            return 'Offshore Oil requires Industrial Age (Age 5)';
+          }
           let assignedBoat = false;
           for (const uid of msg.unitIds) {
             const u = this.units.get(uid);
@@ -1514,6 +1655,9 @@ export class GameSimulation {
               break;
             }
           }
+        }
+        if (msg.resource === 'oil' && terrain === 'oil_patch' && !this.isDevFast(player) && player.age < 5) {
+          return 'Gathering Oil requires Industrial Age (Age 5)';
         }
         if (!validResourceTile && !validResourceBldg) return 'Citizens can gather at Farms, Camps, Mines, Oil Wells, or resource tiles';
         for (const uid of msg.unitIds) {
@@ -1558,8 +1702,9 @@ export class GameSimulation {
             return 'City cap reached — research Civic tech at Library';
           }
         }
-        if (!this.canPlaceBuilding(msg.tx, msg.ty, def.size, msg.buildingType, playerId)) {
-          return 'Invalid building placement';
+        const placementCheck = this.validatePlacement(msg.tx, msg.ty, def.size, msg.buildingType, playerId);
+        if (!placementCheck.ok) {
+          return placementCheck.reason ?? 'Invalid building placement';
         }
         const cost = this.getBuildingCost(player, msg.buildingType);
         if (!this.spend(player, cost)) return 'Insufficient resources';
@@ -1684,7 +1829,7 @@ export class GameSimulation {
           }
           const cost = getCaravanCost(player.caravansBuilt + queuedCaravans);
           if (!this.spend(player, cost)) return 'Insufficient resources for Caravan';
-          const trainTime = this.isDevFast(player) ? 1.5 : uDef.trainTime / (this.pacingMult * this.getTrainSpeedMult(player));
+          const trainTime = this.isDevFast(player) ? 1.5 : uDef.trainTime / (this.pacingMult * this.getTrainSpeedMult(player, 'caravan'));
           b.queue.push({ id: this.genId('q'), kind: 'unit', targetId: 'caravan', progress: 0, duration: trainTime });
           return null;
         }
@@ -1708,7 +1853,7 @@ export class GameSimulation {
           return `Population cap reached (${player.pop}/${player.popCap}, +${queuedPop} queued). Research Military!`;
         }
         if (!this.spend(player, uDef.cost)) return 'Insufficient resources';
-        const trainTime = this.isDevFast(player) ? 1.5 : uDef.trainTime / (this.pacingMult * this.getTrainSpeedMult(player));
+        const trainTime = this.isDevFast(player) ? 1.5 : uDef.trainTime / (this.pacingMult * this.getTrainSpeedMult(player, msg.unitType));
         b.queue.push({ id: this.genId('q'), kind: 'unit', targetId: msg.unitType, progress: 0, duration: trainTime });
         return null;
       }
@@ -1740,8 +1885,10 @@ export class GameSimulation {
         if (!b || b.ownerId !== playerId || !b.built) return 'Building not ready';
         if (msg.techId === 'future_tech') {
           if (!this.isDevFast(player) && player.age < 7) return 'Requires Information Age';
+          if (player.techs.futureTech >= FUTURE_TECH_MAX_LEVEL) return `Future Tech maxed (Lv ${FUTURE_TECH_MAX_LEVEL})`;
           if (b.queue.some((q) => q.targetId === 'future_tech')) return 'Already researching';
-          if (!this.spend(player, FUTURE_TECH_COST)) return 'Insufficient resources';
+          const futureCost = getFutureTechCost(player.techs.futureTech);
+          if (!this.spend(player, futureCost)) return 'Insufficient resources';
           const speedMult = NATIONS[player.nation].librarySpeedMult * this.getScienceResearchMult(player) * this.pacingMult;
           b.queue.push({ id: this.genId('q'), kind: 'tech', targetId: 'future_tech', progress: 0, duration: this.isDevFast(player) ? 1.5 : 25 / speedMult });
           return null;
@@ -1852,10 +1999,135 @@ export class GameSimulation {
             rearmingCount++;
             continue;
           }
+          if (u.storedOnCarrierId) this.undockFromCarrier(u);
           this.launchAirStrike(u, player, tx, ty);
           launched++;
         }
         if (launched === 0 && rearmingCount > 0) return 'Aircraft rearming at Airbase';
+        return null;
+      }
+
+      case 'cmd_set_rally': {
+        const b = this.buildings.get(msg.buildingId);
+        if (!b || b.ownerId !== playerId) return 'Invalid building';
+        if (BUILDINGS[b.type].trains.length === 0) return 'Building cannot set a rally point';
+        b.rallyPoint = {
+          x: clamp(msg.x, 0.5, MAP_WIDTH - 0.5),
+          y: clamp(msg.y, 0.5, MAP_HEIGHT - 0.5),
+        };
+        return null;
+      }
+
+      case 'cmd_rebase': {
+        const targetBldg = this.buildings.get(msg.targetId);
+        const targetUnit = this.units.get(msg.targetId);
+        const isAirbase = targetBldg && targetBldg.ownerId === playerId && targetBldg.type === 'airbase' && targetBldg.built;
+        const isCarrier = targetUnit && targetUnit.ownerId === playerId && targetUnit.type === 'aircraft_carrier';
+        if (!isAirbase && !isCarrier) return 'Rebase target must be a friendly Airbase or Aircraft Carrier';
+        const cap = this.getAirHomeCapacity(player, msg.targetId);
+        const dest = isAirbase ? buildingCenter(targetBldg!) : { x: targetUnit!.x, y: targetUnit!.y };
+        let rebased = 0;
+        for (const uid of msg.unitIds) {
+          const u = this.units.get(uid);
+          if (!u || u.ownerId !== playerId || !UNITS[u.type].isFlying) continue;
+          if (this.countAircraftAssignedToHome(playerId, msg.targetId, u.id) >= cap) {
+            if (rebased === 0) return 'Target hangar full';
+            break;
+          }
+          if (u.storedOnCarrierId && u.storedOnCarrierId !== msg.targetId) {
+            this.undockFromCarrier(u);
+          }
+          u.homeId = msg.targetId;
+          u.airStrike = undefined;
+          u.patrolCenter = undefined;
+          u.targetId = undefined;
+          u.escortTargetId = undefined;
+          u.attackMove = false;
+          u.attackMoveTarget = undefined;
+          if (isCarrier && dist(u.x, u.y, dest.x, dest.y) <= 2.2) {
+            this.dockOnCarrier(u, targetUnit!);
+          } else {
+            u.state = 'return';
+            u.targetPos = { x: dest.x, y: dest.y };
+            u.path = [{ x: dest.x, y: dest.y }];
+          }
+          rebased++;
+        }
+        return rebased > 0 ? null : 'Select aircraft to rebase';
+      }
+
+      case 'cmd_carrier_train': {
+        const carrier = this.units.get(msg.carrierId);
+        if (!carrier || carrier.ownerId !== playerId || carrier.type !== 'aircraft_carrier') {
+          return 'Select a friendly Aircraft Carrier';
+        }
+        if (msg.unitType !== 'fighter' && msg.unitType !== 'recon_plane') {
+          return 'Aircraft Carriers can deploy Fighters and Recon Planes';
+        }
+        const uDef = UNITS[msg.unitType];
+        if (!this.isDevFast(player) && player.age < uDef.minAge) {
+          return 'Requires ' + AGES[uDef.minAge].name + ' Age';
+        }
+        const assignedToCarrier = this.countAircraftAssignedToHome(playerId, carrier.id);
+        if (assignedToCarrier >= CARRIER_HANGAR_SLOTS) {
+          return 'Carrier deck full (' + assignedToCarrier + '/' + CARRIER_HANGAR_SLOTS + ')';
+        }
+        const hangar = this.getAirHangarCapacity(playerId);
+        if (hangar.used >= hangar.cap) {
+          return 'Air hangar full (' + hangar.used + '/' + hangar.cap + ')';
+        }
+        this.recomputeDerivedStats();
+        const queuedPop = this.getQueuedPop(playerId);
+        if (player.pop + queuedPop + uDef.popCost > player.popCap) {
+          return 'Population cap reached (' + player.pop + '/' + player.popCap + ')';
+        }
+        if (!this.spend(player, uDef.cost)) return 'Insufficient resources';
+        const plane = this.spawnUnit(playerId, msg.unitType, carrier.x, carrier.y);
+        plane.homeId = carrier.id;
+        this.dockOnCarrier(plane, carrier);
+        this.pushEvent({
+          kind: 'floating_text',
+          x: carrier.x,
+          y: carrier.y - 0.7,
+          ownerId: playerId,
+          text: '+' + uDef.name + ' Aboard',
+          color: '#38bdf8',
+        });
+        return null;
+      }
+
+      case 'cmd_carrier_launch': {
+        const carrier = this.units.get(msg.carrierId);
+        if (!carrier || carrier.ownerId !== playerId || carrier.type !== 'aircraft_carrier') {
+          return 'Select a friendly Aircraft Carrier';
+        }
+        const stored = [...(carrier.storedAircraftIds ?? [])];
+        if (stored.length === 0) return 'No aircraft aboard Carrier';
+        let idx = 0;
+        for (const aid of stored) {
+          const au = this.units.get(aid);
+          if (!au || au.ownerId !== playerId) continue;
+          this.undockFromCarrier(au);
+          au.homeId = carrier.id;
+          if (msg.x !== undefined && msg.y !== undefined) {
+            const tx = clamp(msg.x, 0.5, MAP_WIDTH - 0.5);
+            const ty = clamp(msg.y, 0.5, MAP_HEIGHT - 0.5);
+            if (au.type === 'fighter') {
+              this.launchAirStrike(au, player, tx, ty);
+            } else {
+              au.patrolCenter = { x: tx, y: ty };
+              au.state = 'move';
+              au.targetPos = { x: tx, y: ty };
+            }
+          } else {
+            const angle = (idx++ / Math.max(1, stored.length)) * Math.PI * 2;
+            const px = clamp(carrier.x + Math.cos(angle) * 2.2, 0.5, MAP_WIDTH - 0.5);
+            const py = clamp(carrier.y + Math.sin(angle) * 2.2, 0.5, MAP_HEIGHT - 0.5);
+            au.patrolCenter = { x: carrier.x, y: carrier.y };
+            au.state = 'move';
+            au.targetPos = { x: px, y: py };
+          }
+        }
         return null;
       }
 
@@ -1866,6 +2138,7 @@ export class GameSimulation {
           const u = this.units.get(uid);
           if (!u || u.ownerId !== playerId) continue;
           if (u.type !== 'fighter' && u.type !== 'recon_plane') continue;
+          if (u.storedOnCarrierId) this.undockFromCarrier(u);
           u.patrolCenter = { x: tx, y: ty };
           u.patrolAngle = 0;
           u.airStrike = undefined;
@@ -1948,7 +2221,12 @@ export class GameSimulation {
           const b = this.buildings.get(eid);
           if (b && b.ownerId === playerId && !b.isCapital) {
             this.releaseBuilders(b.id);
+            this.releaseGarrison(b);
+            const bc = buildingCenter(b);
             this.buildings.delete(eid);
+            if (b.type === 'airbase') {
+              this.handleAirHomeDestroyed(b.id, b.ownerId, bc);
+            }
             this.territoryDirty = true;
           }
         }
@@ -1970,7 +2248,7 @@ export class GameSimulation {
             }
           } else if (item.kind === 'tech') {
             if (item.targetId === 'future_tech') {
-              refund = FUTURE_TECH_COST;
+              refund = getFutureTechCost(player.techs.futureTech);
             } else if (item.targetId.includes(':')) {
               const [track, lvlStr] = item.targetId.split(':');
               const trackDef = LIBRARY_TRACKS[track as keyof typeof LIBRARY_TRACKS];
@@ -2046,14 +2324,24 @@ export class GameSimulation {
     if (p.techs.science >= 5) m += 0.15;
     if (p.techs.science >= 6) m += 0.15;
     if (p.techs.science >= 7) m += 0.2;
+    if (this.getActiveRareResourceKinds(p.id).has('gems')) {
+      m += RARE_RESOURCE_INFO.gems.researchSpeedBonus ?? 0.1;
+    }
     return m;
   }
 
-  private getTrainSpeedMult(p: PlayerState): number {
+  private getTrainSpeedMult(p: PlayerState, unitType?: UnitType): number {
     let m = 1.0;
     if (p.techs.special['healthcare_1']) m += 0.15;
     if (p.techs.special['healthcare_2']) m += 0.2;
     if (p.techs.special['healthcare_3']) m += 0.25;
+    if (
+      unitType &&
+      (unitType === 'citizen' || unitType === 'caravan' || unitType === 'merchant' || unitType === 'scholar' || unitType === 'fishing_boat' || unitType === 'supply_wagon') &&
+      this.getActiveRareResourceKinds(p.id).has('spices')
+    ) {
+      m += RARE_RESOURCE_INFO.spices.econTrainSpeedBonus ?? 0.15;
+    }
     return m;
   }
 
@@ -2062,7 +2350,7 @@ export class GameSimulation {
     if (p.techs.commerce >= 1) m += 0.1;
     if (p.techs.commerce >= 4) m += 0.15;
     if (p.techs.commerce >= 6) m += 0.2;
-    m += p.techs.futureTech * 0.1;
+    m += p.techs.futureTech * FUTURE_TECH_GATHER_BONUS_PER_LEVEL;
     if (res === 'food') {
       const hasGranary = Array.from(this.buildings.values()).some((b) => b.ownerId === p.id && b.type === 'granary' && b.built);
       if (hasGranary || NATIONS[p.nation].granaryStartsUnlocked) m *= 1.2;
@@ -2107,7 +2395,7 @@ export class GameSimulation {
     if (p.techs.special['scientific_method_3']) m *= 1.35;
     if (p.techs.special['institutional_4']) m *= 1.45;
     if (p.techs.special['supercomputers_5']) m *= 1.6;
-    m += p.techs.futureTech * 0.12;
+    m += p.techs.futureTech * FUTURE_TECH_GATHER_BONUS_PER_LEVEL;
     return m;
   }
 
@@ -2203,6 +2491,9 @@ export class GameSimulation {
     if (p.techs.commerce >= 5) mult *= 1.2;
     if (p.techs.commerce >= 7) mult *= 1.25;
     mult *= getMarketCaravanIncomeMult(p.techs);
+    if (this.getActiveRareResourceKinds(p.id).has('silk')) {
+      mult *= 1 + (RARE_RESOURCE_INFO.silk.caravanIncomeBonus ?? 0.2);
+    }
     const wealthPerTick = Math.max(2, Math.round(base * mult));
     return { wealthPerTick, distanceMult };
   }
@@ -2266,6 +2557,13 @@ export class GameSimulation {
       const s = this.units.get(u.garrisonedIn);
       if (s?.passengerIds) s.passengerIds = s.passengerIds.filter((id) => id !== u.id);
     }
+    if (u.storedOnCarrierId) {
+      const carrier = this.units.get(u.storedOnCarrierId);
+      if (carrier?.storedAircraftIds) {
+        carrier.storedAircraftIds = carrier.storedAircraftIds.filter((id) => id !== u.id);
+      }
+      u.storedOnCarrierId = undefined;
+    }
     if (u.passengerIds && u.passengerIds.length > 0) {
       for (const pid of u.passengerIds) {
         this.units.delete(pid);
@@ -2273,6 +2571,9 @@ export class GameSimulation {
       u.passengerIds = [];
     }
     this.units.delete(u.id);
+    if (u.type === 'aircraft_carrier') {
+      this.handleAirHomeDestroyed(u.id, u.ownerId, { x: u.x, y: u.y });
+    }
   }
 
   // ===== Main 10 Hz Fixed Step =====
@@ -2368,7 +2669,8 @@ export class GameSimulation {
         for (const uid of b.garrisonIds) {
           const gu = this.units.get(uid);
           if (gu && gu.hp < gu.maxHp) {
-            gu.hp = Math.min(gu.maxHp, gu.hp + healPerSec * dt);
+            const saltHealMult = this.getActiveRareResourceKinds(owner.id).has('salt') ? 1 + (RARE_RESOURCE_INFO.salt.healBonus ?? 0.25) : 1;
+            gu.hp = Math.min(gu.maxHp, gu.hp + healPerSec * saltHealMult * dt);
           }
         }
       }
@@ -2401,7 +2703,8 @@ export class GameSimulation {
           }
           const range = bDef.range + extraRange;
           const bc = buildingCenter(b);
-          const target = this.findNearestEnemyUnit(owner, bc.x, bc.y, range, true, false, b.type === 'tower' || b.type === 'fort');
+          const bCaps = getBuildingCaps(b.type, ownerAgeOf(this, owner.id));
+          const target = this.findNearestEnemyUnit(owner, bc.x, bc.y, range, true, bCaps.canTargetAir, bCaps.detectsStealth);
           if (target) {
             let dmg = bDef.attack * (1 + owner.age * 0.22) + b.garrisonIds.length * 4;
             if (b.type === 'fort' && owner.techs.special['bombardment_2']) dmg *= 1.3;
@@ -2423,6 +2726,25 @@ export class GameSimulation {
     // 6. Units update
     for (const u of Array.from(this.units.values())) {
       if (u.garrisonedIn) continue;
+      if (u.storedOnCarrierId) {
+        const carrier = this.units.get(u.storedOnCarrierId);
+        const uOwner = this.players.get(u.ownerId);
+        if (!carrier || carrier.type !== 'aircraft_carrier' || carrier.ownerId !== u.ownerId || !uOwner || uOwner.eliminated) {
+          u.storedOnCarrierId = undefined;
+        } else {
+          u.x = carrier.x;
+          u.y = carrier.y;
+          u.vx = 0;
+          u.vy = 0;
+          u.facing = carrier.facing;
+          if (u.rearmTimer && u.rearmTimer > 0) u.rearmTimer = Math.max(0, u.rearmTimer - dt);
+          const maxFuel = this.getAircraftMaxFuel(uOwner);
+          u.maxFuel = maxFuel;
+          u.fuel = Math.min(maxFuel, (u.fuel ?? maxFuel) + maxFuel * 0.3 * dt);
+          if (u.hp < u.maxHp) u.hp = Math.min(u.maxHp, u.hp + u.maxHp * 0.12 * dt);
+          continue;
+        }
+      }
       if (u.embarkShipId) {
         const ship = this.units.get(u.embarkShipId);
         if (!ship || ship.type !== 'transport_ship' || ship.ownerId !== u.ownerId) {
@@ -2555,6 +2877,9 @@ export class GameSimulation {
         sy = clamp(bc.y + Math.sin(spawnAngle) * (b.size * 0.65 + 0.5), 0.5, MAP_HEIGHT - 0.5);
       }
       const u = this.spawnUnit(owner.id, uType, sx, sy);
+      if (UNITS[uType].isFlying && b.type === 'airbase') {
+        u.homeId = b.id;
+      }
       if (uType === 'caravan') {
         owner.caravansBuilt++;
         this.assignBestCaravanRoute(u);
@@ -2562,6 +2887,27 @@ export class GameSimulation {
         this.assignNearestRareResource(u);
       } else if (uType === 'fishing_boat') {
         this.assignNearestWaterNode(u);
+      } else if (b.rallyPoint) {
+        const rp = b.rallyPoint;
+        if (UNITS[uType].isFlying) {
+          u.state = 'move';
+          u.targetPos = { x: rp.x, y: rp.y };
+          u.path = [{ x: rp.x, y: rp.y }];
+        } else if (UNITS[uType].isNaval) {
+          const route = this.findNavalRoute(u.x, u.y, rp.x, rp.y);
+          if (route) {
+            u.state = 'move';
+            u.targetPos = route.target;
+            u.path = route.path;
+          }
+        } else {
+          const path = this.findPath(u.x, u.y, rp.x, rp.y, false);
+          if (path.length > 0) {
+            u.state = 'move';
+            u.targetPos = { x: rp.x, y: rp.y };
+            u.path = path;
+          }
+        }
       }
       return;
     }
@@ -2629,6 +2975,9 @@ export class GameSimulation {
     u.attritionActive = !supplied;
     if (!supplied) {
       let dps = 2.5 + enemy.age * 0.6;
+      if (this.getActiveRareResourceKinds(owner.id).has('salt')) {
+        dps *= 1 - (RARE_RESOURCE_INFO.salt.attritionReduction ?? 0.3);
+      }
       if (enemy.techs.special['attrition_1']) dps *= 1.5;
       if (enemy.techs.special['attrition_2']) dps *= 2.0;
       if (enemy.techs.special['attrition_3']) dps *= 1.25;
@@ -2788,12 +3137,19 @@ export class GameSimulation {
         (o) => o.type === 'merchant' && o.ownerId === owner.id && o.merchantSite && o.merchantSite.x === site.x && o.merchantSite.y === site.y && dist(o.x, o.y, cx, cy) <= 1.3,
       ).length;
       const crowd = traders > 1 ? 1 / Math.sqrt(traders) : 1;
-      const wealth = Math.max(1, Math.round(7 * getMerchantIncomeMult(owner.techs) * crowd));
+      const info = RARE_RESOURCE_INFO[site.kind];
+      const wealth = Math.max(1, Math.round(info.wealthPerTick * getMerchantIncomeMult(owner.techs) * crowd));
       owner.resources.wealth += wealth;
-      const bonus = site.bonus;
-      const bonusAmt = Math.max(1, Math.round((bonus === 'wealth' ? 3 : 4) * crowd));
+      const bonus = info.bonus;
+      const bonusAmt = Math.max(1, Math.round(info.bonusPerTick * crowd));
       owner.resources[bonus] += bonusAmt;
-      const text = bonus === 'wealth' ? '+' + (wealth + bonusAmt) + 'W' : '+' + wealth + 'W +' + bonusAmt + ' ' + bonus;
+      let secText = '';
+      if (info.secondaryBonus && info.secondaryPerTick) {
+        const secAmt = Math.max(1, Math.round(info.secondaryPerTick * crowd));
+        owner.resources[info.secondaryBonus] += secAmt;
+        secText = ' +' + secAmt + ' ' + info.secondaryBonus;
+      }
+      const text = bonus === 'wealth' ? '+' + (wealth + bonusAmt) + 'W' + secText : '+' + wealth + 'W +' + bonusAmt + ' ' + bonus + secText;
       this.pushEvent({ kind: 'floating_text', x: u.x, y: u.y - 0.8, ownerId: owner.id, text, color: '#fde047' });
     }
   }
@@ -2835,7 +3191,25 @@ export class GameSimulation {
       }
       if (!b.built) {
         const bDef = BUILDINGS[b.type];
-        const inc = this.isDevFast(owner) ? dt / 1.5 : (dt * this.pacingMult) / bDef.buildTime;
+        let activeBuilders = 0;
+        for (const o of this.units.values()) {
+          if (
+            o.ownerId === owner.id &&
+            o.type === 'citizen' &&
+            o.state === 'build' &&
+            o.targetId === b.id &&
+            !o.garrisonedIn &&
+            dist(o.x, o.y, bc.x, bc.y) <= b.size * 0.75 + 0.9
+          ) {
+            activeBuilders++;
+          }
+        }
+        const maxBuilders = getMaxBuildersForBuilding(b.type);
+        const perWorkerShare = getMultiBuilderFactor(activeBuilders, maxBuilders) / Math.max(1, activeBuilders);
+        const dyesMult = this.getActiveRareResourceKinds(owner.id).has('dyes') ? 1 + (RARE_RESOURCE_INFO.dyes.buildSpeedBonus ?? 0.15) : 1;
+        const inc = this.isDevFast(owner)
+          ? (dt / 1.5) * perWorkerShare
+          : ((dt * this.pacingMult * dyesMult) / bDef.buildTime) * perWorkerShare;
         b.buildProgress = Math.min(1, b.buildProgress + inc);
         b.hp = Math.min(b.maxHp, b.hp + b.maxHp * inc * 0.85);
         if (b.buildProgress >= 1) {
@@ -2979,7 +3353,7 @@ export class GameSimulation {
           const resource: ResourceId | null =
             tile === 'forest' ? 'timber' :
             tile === 'mountain' ? 'metal' :
-            tile === 'oil_patch' ? 'oil' : null;
+            tile === 'oil_patch' && (owner.age >= 5 || this.isDevFast(owner)) ? 'oil' : null;
           if (!resource) continue;
           const d = dist(u.x, u.y, x + 0.5, y + 0.5);
           if (!bestGather || d < bestGather.d) bestGather = { x: x + 0.5, y: y + 0.5, resource, d };
@@ -3051,8 +3425,10 @@ export class GameSimulation {
   }
 
   private launchAirStrike(u: UnitState, owner: PlayerState, tx: number, ty: number) {
-    const home = this.findNearestFriendlyAirHome(owner.id, u.x, u.y);
+    if (u.storedOnCarrierId) this.undockFromCarrier(u);
+    const home = this.resolveAirHomePos(owner.id, u.homeId) ?? this.findNearestFriendlyAirHome(owner.id, u.x, u.y);
     const originId = home?.id ?? '';
+    if (originId && !u.homeId) u.homeId = originId;
     u.patrolCenter = undefined;
     // Age 7 Orbital Wing performs 4 attack passes; earlier Bombers perform 3 passes; Fighters perform 1 strafe pass.
     const passesLeft = u.type === 'bomber' ? (owner.age >= 7 ? 4 : 3) : 1;
@@ -3079,7 +3455,7 @@ export class GameSimulation {
     const def = UNITS[u.type];
     const speed = this.getUnitSpeed(owner, u);
     const usesFuel = u.type === 'fighter' || u.type === 'bomber' || u.type === 'recon_plane';
-    const home = this.findNearestFriendlyAirHome(owner.id, u.x, u.y);
+    const home = this.resolveAirHomePos(owner.id, u.homeId) ?? this.findNearestFriendlyAirHome(owner.id, u.x, u.y);
     const nearHome = home ? dist(u.x, u.y, home.x, home.y) <= 2.6 : false;
 
     if (usesFuel) {
@@ -3091,6 +3467,11 @@ export class GameSimulation {
         if (u.hp < u.maxHp) u.hp = Math.min(u.maxHp, u.hp + u.maxHp * 0.12 * dt);
       } else if (!nearHome) {
         u.fuel = Math.max(0, u.fuel - dt);
+        if (u.fuel <= 0 && (!home || dist(u.x, u.y, home.x, home.y) > 3.5)) {
+          this.pushEvent({ kind: 'unit_death', x: u.x, y: u.y, ownerId: u.ownerId, text: 'Out of Fuel!' });
+          this.removeUnit(u);
+          return;
+        }
         if (u.fuel <= maxFuel * 0.15 && home) {
           if (u.airStrike) {
             u.airStrike.returning = true;
@@ -3108,7 +3489,7 @@ export class GameSimulation {
       u.hp = Math.min(u.maxHp, u.hp + u.maxHp * 0.12 * dt);
     }
 
-    // Returning to nearest Airbase / Aircraft Carrier to refuel & repair
+    // Returning to assigned or nearest Airbase / Aircraft Carrier to refuel, repair, or dock
     if (u.state === 'return') {
       if (!home) {
         u.state = 'idle';
@@ -3116,6 +3497,10 @@ export class GameSimulation {
       }
       const dHome = dist(u.x, u.y, home.x, home.y);
       if (dHome <= 2.0) {
+        if (home.kind === 'aircraft_carrier') {
+          const carrier = this.units.get(home.id);
+          if (carrier && this.dockOnCarrier(u, carrier)) return;
+        }
         u.state = 'idle';
         u.targetPos = undefined;
         u.path = undefined;
@@ -3435,11 +3820,15 @@ export class GameSimulation {
           u.airStrike.returning = true;
         }
       } else {
+        const originCarrier = u.airStrike?.originBuildingId ? this.units.get(u.airStrike.originBuildingId) : undefined;
         u.state = 'idle';
         u.airStrike = undefined;
         u.rearmTimer = this.getAirRearmTime(owner, u.type);
         u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * 0.25));
         if (u.maxFuel) u.fuel = u.maxFuel;
+        if (originCarrier && originCarrier.type === 'aircraft_carrier' && originCarrier.ownerId === owner.id) {
+          this.dockOnCarrier(u, originCarrier);
+        }
         if (!owner.isBot) {
           this.pushEvent({ kind: 'floating_text', x: u.x, y: u.y - 0.5, ownerId: owner.id, text: 'Rearming', color: '#38bdf8' });
         }
@@ -3455,8 +3844,62 @@ export class GameSimulation {
     }
   }
 
+  private scrambleCarrierFighters(
+    carrier: UnitState,
+    owner: PlayerState,
+    targetX: number,
+    targetY: number,
+    maxCount = 1,
+  ): number {
+    const stored = [...(carrier.storedAircraftIds ?? [])];
+    if (stored.length === 0) return 0;
+    let launched = 0;
+    for (const aid of stored) {
+      if (launched >= maxCount) break;
+      const au = this.units.get(aid);
+      if (!au || au.ownerId !== owner.id || au.type !== 'fighter') continue;
+      if (au.rearmTimer && au.rearmTimer > 0) continue;
+      this.undockFromCarrier(au);
+      au.homeId = carrier.id;
+      this.launchAirStrike(au, owner, targetX, targetY);
+      launched++;
+    }
+    if (launched > 0) {
+      this.carrierScrambleCooldowns.set(carrier.id, this.elapsedSec + 2.5);
+      if (!owner.isBot) {
+        this.pushEvent({
+          kind: 'floating_text',
+          x: carrier.x,
+          y: carrier.y - 0.8,
+          ownerId: owner.id,
+          text: launched > 1 ? `✈ Launching ${launched} Fighters!` : '✈ Scrambling Fighter!',
+          color: '#38bdf8',
+        });
+      }
+    }
+    return launched;
+  }
+
   private updateCombatOrMoveUnit(u: UnitState, owner: PlayerState, dt: number) {
     const def = UNITS[u.type];
+
+    // Aircraft Carrier auto-scramble: launch docked fighters when an enemy enters strike range (11.5 tiles)
+    if (u.type === 'aircraft_carrier' && u.storedAircraftIds && u.storedAircraftIds.length > 0) {
+      const nextReady = this.carrierScrambleCooldowns.get(u.id) ?? 0;
+      if (this.elapsedSec >= nextReady) {
+        const strikeRange = 11.5;
+        const enemyUnit = this.findNearestEnemyUnit(owner, u.x, u.y, strikeRange, true, true, true);
+        if (enemyUnit) {
+          this.scrambleCarrierFighters(u, owner, enemyUnit.x, enemyUnit.y, 1);
+        } else {
+          const enemyBldg = this.findNearestEnemyBuilding(owner, u.x, u.y, strikeRange);
+          if (enemyBldg) {
+            const bc = buildingCenter(enemyBldg);
+            this.scrambleCarrierFighters(u, owner, bc.x, bc.y, 1);
+          }
+        }
+      }
+    }
 
     // If explicitly attacking a target
     if (u.state === 'attack' && u.targetId) {
@@ -3736,9 +4179,12 @@ export class GameSimulation {
 
   private assignNearestWaterNode(u: UnitState) {
     if (this.waterResources.length === 0) return;
+    const owner = this.players.get(u.ownerId);
+    const allowOil = !owner || owner.age >= 5 || this.isDevFast(owner);
     let best: WaterResourceNode | undefined;
     let bestD = Infinity;
     for (const wn of this.waterResources) {
+      if (wn.kind === 'oil' && !allowOil) continue;
       const d = dist(u.x, u.y, wn.x + 0.5, wn.y + 0.5);
       if (d < bestD) { bestD = d; best = wn; }
     }
@@ -3767,7 +4213,8 @@ export class GameSimulation {
     }
     if (u.state === 'gather') {
       let node = this.waterResources.find((wn) => wn.id === u.waterNodeId);
-      if (!node) {
+      if (!node || (node.kind === 'oil' && owner.age < 5 && !this.isDevFast(owner))) {
+        u.waterNodeId = undefined;
         this.assignNearestWaterNode(u);
         node = this.waterResources.find((wn) => wn.id === u.waterNodeId);
         if (!node) { u.state = 'idle'; return; }
@@ -4125,22 +4572,21 @@ export class GameSimulation {
         } else {
           // Capture non-capital city!
           const oldOwner = b.ownerId;
+          this.releaseGarrison(b);
           b.ownerId = attackerId;
           b.hp = Math.round(b.maxHp * 0.45);
           b.queue = [];
-          b.garrisonIds = [];
           b.assimilationTimer = 25;
           this.territoryDirty = true;
           this.pushEvent({ kind: 'city_captured', x: bc.x, y: bc.y, ownerId: attackerId, text: `Captured ${b.cityName ?? 'City'}! Assimilating (25s)` });
           this.checkIfNoCities(oldOwner);
         }
       } else {
-        // Release garrisoned units on destruction
-        for (const uid of b.garrisonIds) {
-          const gu = this.units.get(uid);
-          if (gu) gu.garrisonedIn = undefined;
-        }
+        this.releaseGarrison(b);
         this.buildings.delete(b.id);
+        if (b.type === 'airbase') {
+          this.handleAirHomeDestroyed(b.id, b.ownerId, bc);
+        }
         this.territoryDirty = true;
         this.pushEvent({ kind: 'building_destroy', x: bc.x, y: bc.y, ownerId: b.ownerId });
         this.pushEvent({ kind: 'scorch', x: bc.x, y: bc.y });

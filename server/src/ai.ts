@@ -5,8 +5,10 @@ import {
   LIBRARY_TRACKS,
   MAP_HEIGHT,
   MAP_WIDTH,
+  MAX_SCHOLARS_PER_UNIVERSITY,
   UNITS,
 } from '../../shared/gameData.js';
+import { hasForestNearby } from '../../shared/entityTree.js';
 import type { BuildingType, LibraryTrack, UnitType } from '../../shared/types.js';
 import type { GameSimulation } from './simulation.js';
 
@@ -108,7 +110,7 @@ export function runBotAI(sim: GameSimulation) {
       // The idle list is captured before issuing build orders; don't immediately replace
       // a new construction order with gathering on the same AI tick.
       if (reservedBuilderIds.has(c.id)) continue;
-      const node = findNearestResourceNode(sim, c.x, c.y, player.age >= 1 ? 'mountain' : 'forest');
+      const node = findNearestResourceNode(sim, c.x, c.y, player.age >= 1 ? 'mountain' : 'forest', player.age >= 5);
       if (node) {
         sim.handleCommand(player.id, {
           type: 'cmd_gather',
@@ -120,17 +122,31 @@ export function runBotAI(sim: GameSimulation) {
       }
     }
 
-    // 4. Advance Age if ready
-    if (!player.advancingAge && player.age < 7) {
-      const nextAge = AGES[player.age + 1];
-      if (player.totalTechsCount >= nextAge.techReq) {
-        sim.handleCommand(player.id, { type: 'cmd_advance_age' });
+    // 4. Advance Age if ready & train Scholars at Universities so Knowledge flows in production mode
+    const savingKnowledgeForAgeUp =
+      !player.advancingAge &&
+      player.age < 7 &&
+      player.totalTechsCount >= AGES[player.age + 1].techReq;
+    if (savingKnowledgeForAgeUp) {
+      sim.handleCommand(player.id, { type: 'cmd_advance_age' });
+    }
+
+    const universities = myBuildings.filter((b) => b.type === 'university' && b.built);
+    for (const uni of universities) {
+      if (uni.scholarsAssigned + uni.queue.length < MAX_SCHOLARS_PER_UNIVERSITY && uni.queue.length < 2 && player.pop < player.popCap) {
+        sim.handleCommand(player.id, { type: 'cmd_train', buildingId: uni.id, unitType: 'scholar' });
+      } else if (!savingKnowledgeForAgeUp && uni.queue.length === 0) {
+        for (const techId of BUILDINGS.university.specialTechs) {
+          if (!player.techs.special[techId]) {
+            if (sim.handleCommand(player.id, { type: 'cmd_research_special', buildingId: uni.id, techId }) === null) break;
+          }
+        }
       }
     }
 
-    // 5. Research Library techs
+    // 5. Research Library techs (pause Knowledge-spending techs while saving for an Age-up)
     const lib = myBuildings.find((b) => b.type === 'library' && b.built);
-    if (lib && lib.queue.length < 2) {
+    if (lib && lib.queue.length < 2 && !savingKnowledgeForAgeUp) {
       const tracks: Exclude<LibraryTrack, 'age'>[] = ['civic', 'commerce', 'military', 'science'];
       tracks.sort((a, b) => player.techs[a] - player.techs[b]);
       for (const tr of tracks) {
@@ -277,6 +293,31 @@ function findBuildTile(sim: GameSimulation, ownerId: string, cx: number, cy: num
     }
     return null;
   }
+  if (type === 'woodcutter') {
+    for (let r = 2; r <= 12; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+          const tx = cx + dx;
+          const ty = cy + dy;
+          if (tx < 1 || ty < 1 || tx >= MAP_WIDTH - 1 || ty >= MAP_HEIGHT - 1) continue;
+          if (sim.territory[ty * MAP_WIDTH + tx] !== ownerId) continue;
+          const tile = sim.mapData.tiles[ty * MAP_WIDTH + tx];
+          if (tile !== 'grass' && tile !== 'forest' && tile !== 'plateau') continue;
+          if (!hasForestNearby(sim.mapData, tx, ty, 1, 2)) continue;
+          let occupied = false;
+          for (const b of sim.buildings.values()) {
+            if (tx < b.tx + b.size && tx + 1 > b.tx && ty < b.ty + b.size && ty + 1 > b.ty) {
+              occupied = true;
+              break;
+            }
+          }
+          if (!occupied) return { x: tx, y: ty };
+        }
+      }
+    }
+    return null;
+  }
   if (type === 'dock') {
     for (let r = 3; r <= 18; r++) {
       for (let dy = -r; dy <= r; dy++) {
@@ -337,10 +378,11 @@ function findSecondCityTile(sim: GameSimulation, ownerId: string, cx: number, cy
   return null;
 }
 
-function findNearestResourceNode(sim: GameSimulation, x: number, y: number, preferred: 'forest' | 'mountain' | 'oil_patch') {
+function findNearestResourceNode(sim: GameSimulation, x: number, y: number, preferred: 'forest' | 'mountain' | 'oil_patch', allowOil = false) {
   let best = null;
   let bestD = Infinity;
   for (const n of sim.mapData.nodes) {
+    if (n.type === 'oil_patch' && !allowOil) continue;
     const d = Math.hypot(n.x - x, n.y - y) + (n.type === preferred ? 0 : 4);
     if (d < bestD) {
       bestD = d;

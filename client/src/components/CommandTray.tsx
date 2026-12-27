@@ -24,6 +24,7 @@ import type {
   UnitState,
   UnitType,
 } from '../../../shared/types';
+import { CARRIER_HANGAR_SLOTS, getPlayerAirCapacity, getUnitAgeName } from '../../../shared/entityTree';
 import { audioEngine } from '../audio/AudioEngine';
 import { BuildingIcon, ResourceIcon, UnitIcon } from './Icons';
 
@@ -87,6 +88,9 @@ export function CommandTray({
   const singleCaravan = selUnits.length === 1 && selUnits[0].type === 'caravan' ? selUnits[0] : undefined;
   const singleMerchant = selUnits.length === 1 && selUnits[0].type === 'merchant' ? selUnits[0] : undefined;
   const singleTransport = selUnits.length === 1 && selUnits[0].type === 'transport_ship' ? selUnits[0] : undefined;
+  const singleCarrier = selUnits.length === 1 && selUnits[0].type === 'aircraft_carrier' ? selUnits[0] : undefined;
+  const airCap = getPlayerAirCapacity(snapshot, me);
+  const airHangarFull = airCap.cap > 0 && airCap.used >= airCap.cap;
 
   const queuedPop = snapshot.buildings
     .filter((b) => b.ownerId === me.id)
@@ -149,7 +153,7 @@ export function CommandTray({
                       const site = snapshot.rareResources?.find((s) => s.x === singleMerchant.merchantSite!.x && s.y === singleMerchant.merchantSite!.y);
                       const info = site ? RARE_RESOURCE_INFO[site.kind] : undefined;
                       return singleMerchant.state === 'trade'
-                        ? <>Trading {info ? info.name : 'Rare Resource'} • <strong className="text-amber-300">Wealth{info && info.bonus !== 'wealth' ? ' + ' + info.bonus : ''}</strong> every 6s</>
+                        ? <>Trading {info ? info.name : 'Rare Resource'} • <strong className="text-amber-300">{info ? info.passiveSummary : 'Wealth every 6s'}</strong></>
                         : <>Travelling to {info ? info.name : 'Rare Resource'}</>;
                     })()}
                   </div>
@@ -488,6 +492,62 @@ export function CommandTray({
           </div>
         )}
 
+        {/* Aircraft Carrier Deck Panel */}
+        {singleCarrier && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
+            <div className="flex items-center gap-2">
+              <UnitIcon type="aircraft_carrier" size={24} />
+              <div>
+                <div className="font-bold text-sky-200">
+                  {getUnitAgeName('aircraft_carrier', me.age)} (HP {Math.round(singleCarrier.hp)}/{singleCarrier.maxHp})
+                </div>
+                <div className="text-[11px] text-stone-300">
+                  Flight Deck: <strong className={(singleCarrier.storedAircraftIds?.length ?? 0) >= CARRIER_HANGAR_SLOTS ? 'text-amber-300' : 'text-sky-300'}>✈ {singleCarrier.storedAircraftIds?.length ?? 0}/{CARRIER_HANGAR_SLOTS}</strong>
+                  {' · '}Empire Air: <strong className={airHangarFull ? 'text-amber-300' : 'text-sky-200'}>✈ {airCap.used}/{airCap.cap}</strong>
+                  {' · '}Auto-scrambles fighters vs enemies; right-click target to strike
+                </div>
+                {(airHangarFull || (singleCarrier.storedAircraftIds?.length ?? 0) >= CARRIER_HANGAR_SLOTS) && (
+                  <div className="text-[10px] text-amber-300 font-semibold">
+                    Hangar full — build another Airbase or Carrier, or research Air Logistics
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                disabled={(singleCarrier.storedAircraftIds?.length ?? 0) >= CARRIER_HANGAR_SLOTS}
+                onClick={() => {
+                  audioEngine.play('ui_click');
+                  send({ type: 'cmd_carrier_train', carrierId: singleCarrier.id, unitType: 'fighter' });
+                }}
+                className="hud-btn px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-sky-200 disabled:opacity-40"
+              >
+                + Fighter
+              </button>
+              <button
+                disabled={(singleCarrier.storedAircraftIds?.length ?? 0) >= CARRIER_HANGAR_SLOTS}
+                onClick={() => {
+                  audioEngine.play('ui_click');
+                  send({ type: 'cmd_carrier_train', carrierId: singleCarrier.id, unitType: 'recon_plane' });
+                }}
+                className="hud-btn px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-cyan-200 disabled:opacity-40"
+              >
+                + Recon
+              </button>
+              <button
+                disabled={!singleCarrier.storedAircraftIds || singleCarrier.storedAircraftIds.length === 0}
+                onClick={() => {
+                  audioEngine.play('carrier_launch');
+                  send({ type: 'cmd_carrier_launch', carrierId: singleCarrier.id });
+                }}
+                className="hud-btn px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-amber-300 disabled:opacity-40"
+              >
+                Launch All
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Transport Ship Embark / Disembark Panel */}
         {singleTransport && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
@@ -584,9 +644,15 @@ export function CommandTray({
                     HP {Math.round(selBuilding.hp)}/{selBuilding.maxHp}
                     {BUILDINGS[selBuilding.type].trains.length > 0 ? ` • Pop ${me.pop}/${me.popCap}${queuedPop > 0 ? ` (+${queuedPop}q)` : ''}` : ''}
                     {selBuilding.type === 'university' ? ` • Scholars ${selBuilding.scholarsAssigned}/7` : ''}
+                    {selBuilding.type === 'airbase' ? ` • Empire Air ✈ ${airCap.used}/${airCap.cap}` : ''}
                     {selBuilding.type === 'market' ? ` • Caravans ${me.caravanCount}/${me.caravanCap} • Merchants ${snapshot.units.filter((u) => u.ownerId === me.id && u.type === 'merchant').length}` : ''}
                     {selBuilding.garrisonIds.length > 0 ? ` • Garrison ${selBuilding.garrisonIds.length}` : ''}
                   </div>
+                  {selBuilding.type === 'airbase' && airHangarFull && (
+                    <div className="text-[10px] text-amber-300 font-semibold">
+                      Hangar full — build another Airbase or Carrier, or research Air Logistics
+                    </div>
+                  )}
                   <div className="text-[9px] text-stone-500 truncate" title={`Building ID ${selBuilding.id}`}>
                     ID {selBuilding.id}
                     {!selBuilding.built ? ` · Project ${Math.round(selBuilding.buildProgress * 100)}% · ${selectedBuildingBuilderCount} builder(s)` : ''}

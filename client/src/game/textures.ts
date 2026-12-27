@@ -1214,7 +1214,7 @@ export function drawUnitSprite(
   assets?: GameAssets,
 ) {
   const isAir = u.type === 'fighter' || u.type === 'bomber';
-  const r = u.type === 'siege' || u.type === 'caravan' || u.type === 'cavalry' || u.type === 'light_cavalry' ? 11 : u.type === 'bomber' ? 13 : 9;
+  const r = u.type === 'siege' || u.type === 'cavalry' || u.type === 'light_cavalry' ? 11 : u.type === 'bomber' ? 13 : 9;
 
   // Shadow (offset more for aircraft)
   ctx.save();
@@ -1227,8 +1227,9 @@ export function drawUnitSprite(
   ctx.restore();
 
   ctx.save();
-  const bob = u.type === 'caravan' ? Math.sin(timeSec * 8 + sx * 0.1) * 1.8 : 0;
-  const lunge = u.recoil * 4;
+  const isCaravanMech = u.type === 'caravan' && age >= 5;
+  const bob = u.type === 'caravan' && !isCaravanMech ? Math.sin(timeSec * 6.5 + sx * 0.1) * 1.1 : 0;
+  const lunge = u.recoil * 3.2;
   ctx.translate(sx + Math.cos(u.facing) * lunge, sy + Math.sin(u.facing) * lunge + bob);
 
   // Use the manifest sprite for this era whenever one is loaded (e.g. cavalry "industrial-modern" tank).
@@ -1253,37 +1254,67 @@ export function drawUnitSprite(
     const isGathering = u.state === 'gather';
     const isAttacking = u.state === 'attack' || u.recoil > 0.05;
 
+    const isNavalUnit =
+      u.type === 'fishing_boat' ||
+      u.type === 'transport_ship' ||
+      u.type === 'light_ship' ||
+      u.type === 'warship' ||
+      u.type === 'bombard_ship' ||
+      u.type === 'submarine' ||
+      u.type === 'aircraft_carrier';
+    const isHelicopter = u.type === 'helicopter';
+    const isFixedWing = u.type === 'fighter' || u.type === 'bomber' || u.type === 'recon_plane';
+    const isMechVehicle =
+      u.type === 'siege' ||
+      u.type === 'anti_air' ||
+      u.type === 'supply_wagon' ||
+      (age >= 5 && (u.type === 'cavalry' || u.type === 'light_cavalry' || u.type === 'caravan'));
+    const isMounted = !isMechVehicle && (u.type === 'cavalry' || u.type === 'light_cavalry');
+
     let animBob = 0;
     let animTilt = 0;
     let scaleX = 1;
     let scaleY = 1;
 
-    if (isBuilding) {
-      const swing = Math.sin(timeSec * 12 + phase);
-      animBob = Math.max(0, swing) * 3.5;
-      animTilt = swing * 0.18;
-      scaleY = 1 - Math.max(0, -swing) * 0.06;
+    if (isHelicopter) {
+      // Smooth hover drift & forward pitch tilt when moving/attacking (no toy bounce)
+      animBob = 2.5 + Math.sin(timeSec * 2.6 + phase) * 1.1;
+      animTilt = isMoving || isAttacking ? 0.11 : Math.sin(timeSec * 1.7 + phase) * 0.025;
+    } else if (isFixedWing) {
+      // Smooth aerodynamic bank (no toy bounce)
+      animBob = 3.0 + Math.sin(timeSec * 2.1 + phase) * 0.7;
+      animTilt = isMoving ? Math.sin(timeSec * 1.9 + phase) * 0.045 : 0;
+    } else if (isNavalUnit) {
+      // Gentle slow ocean swell heave (no toy bounce)
+      animBob = Math.sin(timeSec * 1.8 + phase) * 1.0;
+      animTilt = Math.sin(timeSec * 1.4 + phase) * 0.022;
+    } else if (isMechVehicle) {
+      // Steady rolling vehicle with subtle engine vibration & firing recoil only
+      animBob = isMoving ? Math.sin(timeSec * 24 + phase) * 0.35 : 0;
+      animTilt = u.recoil * 0.08;
+    } else if (isBuilding) {
+      const swing = Math.sin(timeSec * 11 + phase);
+      animBob = Math.max(0, swing) * 2.4;
+      animTilt = swing * 0.14;
     } else if (isGathering) {
-      const swing = Math.sin(timeSec * 9.5 + phase);
-      animBob = Math.abs(swing) * 2.6;
-      animTilt = swing * 0.16;
+      const swing = Math.sin(timeSec * 8.5 + phase);
+      animBob = Math.abs(swing) * 1.8;
+      animTilt = swing * 0.12;
     } else if (isAttacking) {
-      animTilt = Math.sin(timeSec * 14 + phase) * 0.12 + (u.recoil * 0.22);
-      animBob = u.recoil * 2.5;
+      animTilt = Math.sin(timeSec * 12 + phase) * 0.08 + (u.recoil * 0.16);
+      animBob = u.recoil * 1.6;
     } else if (isMoving) {
-      const stride = Math.sin(timeSec * 11 + phase);
-      animBob = Math.abs(stride) * 4.2;
-      animTilt = stride * 0.095;
-      scaleX = 1 + (Math.abs(stride) - 0.5) * 0.04;
-      scaleY = 1 - (Math.abs(stride) - 0.5) * 0.04;
+      // Subtle organic stride / gallop (not a bouncy toy hop)
+      const stride = Math.sin(timeSec * (isMounted ? 9.5 : 10.5) + phase);
+      animBob = Math.abs(stride) * (isMounted ? 1.8 : 2.1);
+      animTilt = stride * (isMounted ? 0.045 : 0.055);
     } else {
-      const breath = Math.sin(timeSec * 2.6 + phase);
-      scaleY = 1 + breath * 0.022;
-      scaleX = 1 - breath * 0.015;
+      const breath = Math.sin(timeSec * 2.4 + phase);
+      scaleY = 1 + breath * 0.015;
     }
 
     const img = sprite.image;
-    const targetH = (u.type === 'caravan' ? 46 : u.type === 'cavalry' ? 44 : 38) * sprite.scale;
+    const targetH = (u.type === 'cavalry' ? 44 : 38) * sprite.scale;
     const aspect = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1;
     const width = targetH * aspect;
     const height = targetH;
@@ -1302,11 +1333,55 @@ export function drawUnitSprite(
     ctx.stroke();
     ctx.restore();
 
+    // Subtle animated water wake behind moving naval ships (zero shadowBlur)
+    if (isNavalUnit && isMoving) {
+      const wakePhase = (timeSec * 2.4 + phase) % 1;
+      const bx = -Math.cos(u.facing) * 12;
+      const by = -Math.sin(u.facing) * 7 + 4;
+      ctx.save();
+      ctx.strokeStyle = `rgba(224, 242, 254, ${(0.45 * (1 - wakePhase)).toFixed(2)})`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.ellipse(bx, by, 5 + wakePhase * 8, 2.2 + wakePhase * 3.5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     ctx.save();
     ctx.translate(0, 5 - animBob);
     ctx.rotate(animTilt * flipX);
     ctx.scale(flipX * scaleX, scaleY);
     ctx.drawImage(img, -width * 0.5, -height, width, height);
+
+    // Spinning overhead rotor blades for Helicopters (faster in flight/combat, slower idle hover)
+    if (isHelicopter) {
+      const rotorY = -height * 0.86;
+      const rotorR = Math.max(15, width * 0.44);
+      const rotorSpeed = isMoving || isAttacking ? 26 : 11;
+      const rAngle = timeSec * rotorSpeed + phase;
+      ctx.save();
+      ctx.translate(0, rotorY);
+      ctx.scale(1, 0.34); // isometric perspective disc
+      ctx.strokeStyle = isMoving || isAttacking ? 'rgba(226, 232, 240, 0.32)' : 'rgba(226, 232, 240, 0.18)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, rotorR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(241, 245, 249, 0.82)';
+      ctx.lineWidth = 2.0;
+      for (let b = 0; b < 2; b++) {
+        const a = rAngle + b * Math.PI * 0.5;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * -rotorR, Math.sin(a) * -rotorR);
+        ctx.lineTo(Math.cos(a) * rotorR, Math.sin(a) * rotorR);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#cbd5e1';
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
     ctx.restore();
 
     // Small floating action badge when building or gathering

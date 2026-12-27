@@ -551,7 +551,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     vision: 4,
     popBonus: 0,
     trains: [],
-    specialTechs: ['literacy_1', 'printing_press_2', 'scientific_method_3', 'institutional_4', 'supercomputers_5'],
+    specialTechs: [],
     economic: true,
     maxGarrison: 0,
     description: 'Researches Age-Up & 4 tech tracks (Military/Civic/Commerce/Science).',
@@ -572,7 +572,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     vision: 4,
     popBonus: 0,
     trains: ['scholar'],
-    specialTechs: [],
+    specialTechs: ['literacy_1', 'printing_press_2', 'scientific_method_3', 'institutional_4', 'supercomputers_5'],
     economic: true,
     maxGarrison: 0,
     description: '+10 Knowledge/30s + up to 7 Scholars per University.',
@@ -1080,6 +1080,7 @@ export const UNITS: Record<UnitType, UnitDef> = {
     counters: { fighter: 1.9, bomber: 2.4 },
     isCombat: true,
     isFlying: true,
+    canTargetAir: true,
     description: 'Air superiority interceptor. Dogfights enemy aircraft, escorts friendly Bombers & strafes ground.',
   },
   bomber: {
@@ -1206,9 +1207,9 @@ export const UNITS: Record<UnitType, UnitDef> = {
     ageNames: { 2: 'Bomb Vessel', 3: 'Bomb Ketch', 4: 'Mortar Ship', 5: 'Dreadnought', 6: 'Battleship', 7: 'Adv. Battleship' },
     minAge: 2,
     cost: { timber: 110, metal: 85, wealth: 55 },
-    maxHp: 340,
-    attack: 44,
-    range: 7.2,
+    maxHp: 380,
+    attack: 48,
+    range: 7.5,
     attackRate: 2.35,
     speed: 1.65,
     vision: 8,
@@ -1245,8 +1246,8 @@ export const UNITS: Record<UnitType, UnitDef> = {
     ageNames: { 6: 'Aircraft Carrier', 7: 'Supercarrier' },
     minAge: 6,
     cost: { metal: 180, oil: 140, wealth: 120 },
-    maxHp: 620,
-    attack: 14,
+    maxHp: 680,
+    attack: 16,
     range: 5.5,
     attackRate: 1.5,
     speed: 1.8,
@@ -1424,7 +1425,7 @@ export const SPECIAL_TECHS: Record<string, SpecialTechDef> = {
   barracks_armor_3: { id: 'barracks_armor_3', building: 'barracks', name: 'Body Armor', cost: { metal: 180, oil: 110 }, duration: 18, requires: 'barracks_rifling_2', minAge: 5, summary: '+25% Infantry & Ranged HP' },
   // Stable / Auto Plant (Cavalry & Armor upgrades)
   stable_stirrups_1: { id: 'stable_stirrups_1', building: 'stable', name: 'Stirrups', cost: { food: 95, metal: 65 }, duration: 12, minAge: 1, summary: '+15% Cavalry/Tank HP & +12% speed' },
-  stable_mech_2: { id: 'stable_mech_2', building: 'stable', name: 'Mechanized Armor', cost: { metal: 150, oil: 80 }, duration: 16, requires: 'stable_stirrups_1', minAge: 4, summary: '+20% Cavalry/Tank HP & atk, +10% speed' },
+  stable_mech_2: { id: 'stable_mech_2', building: 'stable', name: 'Mechanized Armor', cost: { metal: 150, oil: 80 }, duration: 16, requires: 'stable_stirrups_1', minAge: 5, summary: '+20% Cavalry/Tank HP & atk, +10% speed' },
   stable_reactive_3: { id: 'stable_reactive_3', building: 'stable', name: 'Reactive Plating', cost: { metal: 210, oil: 140 }, duration: 18, requires: 'stable_mech_2', minAge: 6, summary: '+25% Cavalry/Tank HP & +15% attack' },
   // Market (classic Rise of Nations trade track)
   market_barter_1: { id: 'market_barter_1', building: 'market', name: 'Barter', cost: { food: 60, wealth: 40 }, duration: 12, minAge: 1, summary: '+25% Caravan income, +15% Caravan speed' },
@@ -1448,6 +1449,20 @@ export function getUnitVision(type: UnitType, age: AgeIndex): number {
 }
 
 export const FUTURE_TECH_COST: PartialResourceBag = { knowledge: 600, oil: 250, wealth: 300 };
+export const FUTURE_TECH_MAX_LEVEL = 10;
+export const FUTURE_TECH_COST_EXP = 1.6;
+export const FUTURE_TECH_GATHER_BONUS_PER_LEVEL = 0.05; // +5% all resource gather & knowledge rate per level
+export const FUTURE_TECH_COMBAT_BONUS_PER_LEVEL = 0.03; // +3% military unit HP & attack per level
+
+export function getFutureTechCost(currentLevel: number): PartialResourceBag {
+  const lvl = Math.max(0, Math.floor(currentLevel));
+  const mult = Math.pow(FUTURE_TECH_COST_EXP, lvl);
+  const out: PartialResourceBag = {};
+  for (const [k, v] of Object.entries(FUTURE_TECH_COST)) {
+    if (v && v > 0) out[k as ResourceId] = Math.round(v * mult);
+  }
+  return out;
+}
 export const CRUISE_MISSILE_COST: PartialResourceBag = { wealth: 200, oil: 100, metal: 80 };
 export const NUKE_MISSILE_COST: PartialResourceBag = { wealth: 400, oil: 300, metal: 200 };
 
@@ -1826,14 +1841,110 @@ export function getMerchantIncomeMult(techs: MarketTechBag): number {
   return techs.special['market_coinage_2'] ? 1.25 : 1;
 }
 
+// ===== Multi-Worker Building Construction Rules (Rise of Nations diminishing returns) =====
+export function getMaxBuildersForBuilding(type: BuildingType): number {
+  if (type === 'wonder') return 10;
+  if (type === 'city' || type === 'fort') return 6;
+  if (
+    type === 'airbase' ||
+    type === 'dock' ||
+    type === 'university' ||
+    type === 'library' ||
+    type === 'barracks' ||
+    type === 'stable' ||
+    type === 'siege_factory' ||
+    type === 'temple' ||
+    type === 'market' ||
+    type === 'missile_silo'
+  ) {
+    return 4;
+  }
+  return 3;
+}
+
+/** Combined build-speed multiplier for N concurrent Citizens (harmonic diminishing returns: 1->1.00x, 2->1.50x, 3->1.83x, 4->2.08x, 6->2.45x). */
+export function getMultiBuilderFactor(activeBuilders: number, maxBuilders = 6): number {
+  const n = Math.max(1, Math.min(Math.floor(activeBuilders), maxBuilders));
+  let total = 1;
+  for (let k = 2; k <= n; k++) total += 1 / k;
+  return total;
+}
+
 // ===== Rare Resources (Merchant trade sites) =====
-export const RARE_RESOURCE_INFO: Record<RareResourceKind, { name: string; bonus: ResourceId; color: string }> = {
-  gems: { name: 'Gems', bonus: 'metal', color: '#67e8f9' },
-  spices: { name: 'Spices', bonus: 'food', color: '#fb923c' },
-  silk: { name: 'Silk', bonus: 'wealth', color: '#f9a8d4' },
-  furs: { name: 'Furs', bonus: 'timber', color: '#d6b48a' },
-  salt: { name: 'Salt', bonus: 'food', color: '#f1f5f9' },
-  dyes: { name: 'Dyes', bonus: 'wealth', color: '#c4b5fd' },
+export interface RareResourceDef {
+  name: string;
+  bonus: ResourceId;
+  color: string;
+  wealthPerTick: number;
+  bonusPerTick: number;
+  secondaryBonus?: ResourceId;
+  secondaryPerTick?: number;
+  passiveSummary: string;
+  econTrainSpeedBonus?: number;
+  caravanIncomeBonus?: number;
+  researchSpeedBonus?: number;
+  buildSpeedBonus?: number;
+  attritionReduction?: number;
+  healBonus?: number;
+}
+
+export const RARE_RESOURCE_INFO: Record<RareResourceKind, RareResourceDef> = {
+  spices: {
+    name: 'Spices',
+    bonus: 'food',
+    color: '#fb923c',
+    wealthPerTick: 8,
+    bonusPerTick: 6,
+    passiveSummary: '+8W & +6 Food/6s, +15% Citizen & economic train speed',
+    econTrainSpeedBonus: 0.15,
+  },
+  silk: {
+    name: 'Silk',
+    bonus: 'wealth',
+    color: '#f9a8d4',
+    wealthPerTick: 10,
+    bonusPerTick: 5,
+    passiveSummary: '+15W/6s, +20% Caravan trade income',
+    caravanIncomeBonus: 0.2,
+  },
+  gems: {
+    name: 'Gems',
+    bonus: 'knowledge',
+    color: '#67e8f9',
+    wealthPerTick: 9,
+    bonusPerTick: 5,
+    passiveSummary: '+9W & +5 Knowledge/6s, +10% Research speed',
+    researchSpeedBonus: 0.1,
+  },
+  dyes: {
+    name: 'Dyes',
+    bonus: 'wealth',
+    color: '#c4b5fd',
+    wealthPerTick: 8,
+    bonusPerTick: 4,
+    passiveSummary: '+12W/6s, +15% Building construction speed',
+    buildSpeedBonus: 0.15,
+  },
+  furs: {
+    name: 'Furs',
+    bonus: 'timber',
+    color: '#d6b48a',
+    wealthPerTick: 7,
+    bonusPerTick: 6,
+    secondaryBonus: 'food',
+    secondaryPerTick: 4,
+    passiveSummary: '+7W, +6 Timber & +4 Food/6s',
+  },
+  salt: {
+    name: 'Salt',
+    bonus: 'food',
+    color: '#f1f5f9',
+    wealthPerTick: 7,
+    bonusPerTick: 6,
+    passiveSummary: '+7W & +6 Food/6s, -30% Enemy attrition & +25% Garrison heal',
+    attritionReduction: 0.3,
+    healBonus: 0.25,
+  },
 };
 
 /** Deterministic Rare Resource placement derived from the generated map (same on server & client). */
