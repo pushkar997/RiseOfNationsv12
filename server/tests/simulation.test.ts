@@ -505,6 +505,9 @@ console.log('Running Epochs of Dominion headless simulation tests...');
   p1.atWarWith = ['p2'];
   p2.atWarWith = ['p1'];
 
+  // Fund the player so training works with natural resource costs (production mode)
+  Object.assign(p1.resources, { food: 5000, timber: 5000, metal: 5000, oil: 5000, wealth: 5000, knowledge: 5000 });
+
   // 1) Stable trains both light_cavalry and cavalry
   const stable = sim.spawnBuilding('p1', 'stable', 8, 8, true, false);
   assert.equal(sim.handleCommand('p1', { type: 'cmd_train', buildingId: stable.id, unitType: 'light_cavalry' }), null);
