@@ -169,6 +169,8 @@ console.log('Running Entity Tree, Carrier, Economy & Production-Mode test suite.
   const sim = createTestSim();
   const p1 = sim.players.get('p1')!;
   p1.age = 6;
+  // Fund the player so training works with natural resource costs (production mode)
+  Object.assign(p1.resources, { food: 5000, timber: 5000, metal: 5000, oil: 5000, wealth: 5000, knowledge: 5000 });
   const w = findWaterTile(sim);
   const carrier = sim.spawnUnit('p1', 'aircraft_carrier', w.x, w.y);
 
@@ -286,6 +288,8 @@ console.log('Running Entity Tree, Carrier, Economy & Production-Mode test suite.
 {
   const sim = createTestSim();
   const cap1 = Array.from(sim.buildings.values()).find((b) => b.ownerId === 'p1' && b.type === 'city')!;
+  // Fund the player so training works with natural resource costs (production mode)
+  Object.assign(sim.players.get('p1')!.resources, { food: 5000, timber: 5000, metal: 5000, oil: 5000, wealth: 5000, knowledge: 5000 });
   const barracks = sim.spawnBuilding('p1', 'barracks', cap1.tx + 3, cap1.ty, true, false);
   const rallyX = Math.min(sim.mapData.width - 3, barracks.tx + 5.5);
   const rallyY = barracks.ty + 0.5;
@@ -296,8 +300,12 @@ console.log('Running Entity Tree, Carrier, Economy & Production-Mode test suite.
   assert.ok(barracks.rallyPoint);
   assert.equal(sim.handleCommand('p1', { type: 'cmd_train', buildingId: barracks.id, unitType: 'light_infantry' }), null);
   const beforeIds = new Set(sim.units.keys());
-  for (let i = 0; i < 30; i++) sim.step();
-  const trained = Array.from(sim.units.values()).find((u) => !beforeIds.has(u.id) && u.type === 'light_infantry');
+  // Wait until the unit finishes training (natural train time in production mode, fast in dev mode)
+  let trained: ReturnType<typeof sim.units.get>;
+  for (let i = 0; i < 200 && !trained; i++) {
+    sim.step();
+    trained = Array.from(sim.units.values()).find((u) => !beforeIds.has(u.id) && u.type === 'light_infantry');
+  }
   assert.ok(trained, 'Barracks should finish training light_infantry');
   assert.equal(trained!.state, 'move', 'Newly trained unit should move toward rallyPoint');
   assert.ok(trained!.targetPos && Math.hypot(trained!.targetPos.x - rallyX, trained!.targetPos.y - rallyY) < 0.5);
@@ -479,6 +487,8 @@ console.log('Running Entity Tree, Carrier, Economy & Production-Mode test suite.
   const p2 = sim.players.get('p2')!;
   p1.age = 7;
   p2.age = 7;
+  // Fund the player so training works with natural resource costs (production mode)
+  Object.assign(p1.resources, { food: 5000, timber: 5000, metal: 5000, oil: 5000, wealth: 5000, knowledge: 5000 });
   p1.atWarWith = ['p2'];
   p2.atWarWith = ['p1'];
 
