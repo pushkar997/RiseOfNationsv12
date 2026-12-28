@@ -10,6 +10,7 @@ import {
   RECONNECT_WINDOW_MS,
   TICK_DT,
   TICK_RATE_HZ,
+  normalizeBotDifficulty,
 } from '../../shared/gameData.js';
 import type {
   ClientMessage,
@@ -172,6 +173,7 @@ function startGameInRoom(room: Room) {
       isBot: p.isBot,
       connected: p.connected,
       slotIndex: p.slotIndex,
+      botDifficulty: p.isBot ? normalizeBotDifficulty(room.settings.botDifficulty) : undefined,
     })),
   );
 
@@ -224,6 +226,7 @@ function handleMessage(ws: WebSocket, raw: string) {
       pacing: msg.settings?.pacing ?? 'standard',
       wonderVictory: msg.settings?.wonderVictory ?? true,
       maxPlayers: msg.settings?.maxPlayers ?? 4,
+      botDifficulty: normalizeBotDifficulty(msg.settings?.botDifficulty),
     };
     const host: LobbyPlayer = {
       id: playerId,
@@ -356,6 +359,9 @@ function handleMessage(ws: WebSocket, raw: string) {
     }
     if (msg.settings.maxPlayers && [2, 3, 4].includes(msg.settings.maxPlayers)) {
       room.settings.maxPlayers = msg.settings.maxPlayers;
+    }
+    if (msg.settings.botDifficulty !== undefined) {
+      room.settings.botDifficulty = normalizeBotDifficulty(msg.settings.botDifficulty);
     }
     broadcast(room, { type: 'lobby_state', lobby: getLobbyState(room) });
     return;

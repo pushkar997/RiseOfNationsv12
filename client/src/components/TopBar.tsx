@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AGES, NATIONS, RESOURCE_IDS, RESOURCE_META, SPECIAL_TECHS, TRADE_RESOURCES, getMarketCaravanIncomeMult, getMarketSpreadTightening, getPlayerMarketPrices } from '../../../shared/gameData';
+import { BOT_DIFFICULTIES, DEFAULT_BOT_DIFFICULTY, AGES, NATIONS, RESOURCE_IDS, RESOURCE_META, SPECIAL_TECHS, TRADE_RESOURCES, getMarketCaravanIncomeMult, getMarketSpreadTightening, getPlayerMarketPrices } from '../../../shared/gameData';
 import type { ClientMessage, GameSnapshot, PlayerState, TradeResourceId } from '../../../shared/types';
 import { audioEngine } from '../audio/AudioEngine';
 import { ResourceIcon } from './Icons';
@@ -15,6 +15,7 @@ interface TopBarProps {
   idleCitizenCount: number;
   onSelectIdleCitizen: () => void;
   onOpenAudio: () => void;
+  onOpenHelp: () => void;
   muted: boolean;
   onToggleMute: () => void;
   send: (msg: ClientMessage) => void;
@@ -37,6 +38,7 @@ export function TopBar({
   idleCitizenCount,
   onSelectIdleCitizen,
   onOpenAudio,
+  onOpenHelp,
   muted,
   onToggleMute,
   send,
@@ -229,10 +231,11 @@ export function TopBar({
               onSelectIdleCitizen();
             }}
             disabled={idleCitizenCount === 0}
-            className={`hud-btn px-2 py-1 rounded-lg text-[11px] font-bold ${idleCitizenCount > 0 ? 'text-amber-300 border-amber-500/60' : 'text-stone-500 opacity-60'}`}
-            title={idleCitizenCount > 0 ? `Select & jump to Idle Citizen (${idleCitizenCount} idle)` : 'All Citizens are working'}
+            className={`hud-btn px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 ${idleCitizenCount > 0 ? 'text-amber-200 border-amber-400/80 ring-1 ring-amber-400/60 bg-amber-950/50' : 'text-stone-500 opacity-60'}`}
+            title={idleCitizenCount > 0 ? `Select & jump to Idle Citizen (${idleCitizenCount} idle) [.]` : 'All Citizens are working [.]'}
           >
-            👷 {idleCitizenCount}
+            <span>👷 {idleCitizenCount}</span>
+            <kbd className="hidden sm:inline px-1 rounded bg-stone-900/80 border border-stone-600/70 text-[9px] font-mono text-amber-300">.</kbd>
           </button>
           <button
             onClick={() => {
@@ -280,6 +283,16 @@ export function TopBar({
             ♪
           </button>
           <button
+            onClick={() => {
+              audioEngine.play('ui_click');
+              onOpenHelp();
+            }}
+            className="hud-btn px-2 py-1 rounded-lg text-[11px] font-bold text-amber-200"
+            title="Keyboard Shortcuts (? or F1)"
+          >
+            ?
+          </button>
+          <button
             onClick={onToggleFps}
             className={`hud-btn px-2 py-1 rounded-lg text-[10px] font-mono font-bold tabular-nums ${
               showFps ? 'text-emerald-300 border-emerald-400/60' : 'text-stone-400'
@@ -288,6 +301,18 @@ export function TopBar({
           >
             {showFps ? `${fps} FPS` : 'FPS'}
           </button>
+          {snapshot.players.some((p) => p.isBot) && (() => {
+            const bot = snapshot.players.find((p) => p.isBot)!;
+            const prof = BOT_DIFFICULTIES[bot.botDifficulty ?? DEFAULT_BOT_DIFFICULTY];
+            return (
+              <span
+                className="px-2 py-1 rounded-lg text-[10px] font-bold text-sky-300 whitespace-nowrap"
+                title={"AI Bot difficulty — " + prof.description}
+              >
+                AI: {prof.label}
+              </span>
+            );
+          })()}
         </div>
 
         {scoresOpen && (

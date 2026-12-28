@@ -28,12 +28,28 @@ import { CARRIER_HANGAR_SLOTS, getPlayerAirCapacity, getUnitAgeName } from '../.
 import { audioEngine } from '../audio/AudioEngine';
 import { BuildingIcon, ResourceIcon, UnitIcon } from './Icons';
 
+export const BUILD_HOTKEYS: Record<'civic' | 'military', Partial<Record<BuildingType, string>>> = {
+  civic: {
+    city: 'C', farm: 'F', woodcutter: 'W', mine: 'M', oil_well: 'O',
+    granary: 'G', lumber_mill: 'L', smelter: 'S', refinery: 'R',
+    temple: 'E', market: 'K', library: 'I', university: 'U', wonder: 'N',
+  },
+  military: {
+    barracks: 'B', stable: 'S', siege_factory: 'G', tower: 'T',
+    fort: 'F', dock: 'D', airbase: 'A', missile_silo: 'M',
+  },
+};
+
+export const TRAIN_HOTKEY_KEYS = ['Q', 'W', 'E', 'R', 'F', 'G', 'Z'] as const;
+
 interface CommandTrayProps {
   me: PlayerState;
   snapshot: GameSnapshot;
   selectedUnitIds: string[];
   selectedBuildingId: string | null;
   activeBuildMode: BuildingType | null;
+  buildTab: 'civic' | 'military';
+  onChangeBuildTab: (tab: 'civic' | 'military') => void;
   targetActive?: string | null;
   onEnterBuildMode: (type: BuildingType | null) => void;
   onEnterTargetMode: (kind: 'missile_cruise' | 'missile_nuke' | 'air_strike' | 'patrol' | 'attack_move' | 'move' | null, siloId?: string) => void;
@@ -65,13 +81,14 @@ export function CommandTray({
   selectedUnitIds,
   selectedBuildingId,
   activeBuildMode,
+  buildTab,
+  onChangeBuildTab,
   targetActive,
   onEnterBuildMode,
   onEnterTargetMode,
   onOpenTech,
   send,
 }: CommandTrayProps) {
-  const [buildTab, setBuildTab] = useState<'civic' | 'military'>('civic');
   const [tooltip, setTooltip] = useState<{ title: string; desc: string; cost?: PartialResourceBag } | null>(null);
 
   const selUnits: UnitState[] = snapshot.units.filter((u) => selectedUnitIds.includes(u.id));
@@ -204,7 +221,7 @@ export function CommandTray({
                 <button
                   onClick={() => {
                     audioEngine.play('ui_click');
-                    setBuildTab('civic');
+                    onChangeBuildTab('civic');
                   }}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
                     buildTab === 'civic' ? 'bg-amber-500 text-stone-950' : 'bg-stone-800/80 text-stone-300'
@@ -215,7 +232,7 @@ export function CommandTray({
                 <button
                   onClick={() => {
                     audioEngine.play('ui_click');
-                    setBuildTab('military');
+                    onChangeBuildTab('military');
                   }}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
                     buildTab === 'military' ? 'bg-red-500 text-white' : 'bg-stone-800/80 text-stone-300'
@@ -263,13 +280,15 @@ export function CommandTray({
                 const locked = !DEV_FREE_FAST_UPGRADES && me.age < def.minAge;
                 const affordable = DEV_FREE_CREATION || DEV_FREE_FAST_UPGRADES || canAfford(me.resources, cost);
                 const label = t === 'stable' && me.age >= 5 ? def.industrialName! : def.name;
+                const hk = BUILD_HOTKEYS[buildTab][t];
                 return (
                   <button
                     key={t}
                     disabled={locked || !affordable}
+                    title={`${label}${hk ? ` [${hk}]` : ''}${locked ? ` (${AGES[def.minAge].name})` : ''}`}
                     onMouseEnter={() =>
                       setTooltip({
-                        title: `${label}${locked ? ` (${AGES[def.minAge].name})` : ''}`,
+                        title: `${label}${hk ? ` [${hk}]` : ''}${locked ? ` (${AGES[def.minAge].name})` : ''}`,
                         desc: def.description,
                         cost,
                       })
@@ -279,12 +298,17 @@ export function CommandTray({
                       audioEngine.play('ui_click');
                       onEnterBuildMode(activeBuildMode === t ? null : t);
                     }}
-                    className={`hud-btn shrink-0 min-w-[54px] h-[52px] rounded-xl flex flex-col items-center justify-center gap-0.5 px-1.5 ${
+                    className={`relative hud-btn shrink-0 min-w-[58px] min-h-[54px] rounded-xl flex flex-col items-center justify-center gap-0.5 px-1.5 ${
                       activeBuildMode === t ? 'ring-2 ring-sky-400 border-sky-400 bg-sky-950/70' : ''
                     }`}
                   >
+                    {hk && (
+                      <kbd className="absolute top-0.5 right-1 px-1 rounded bg-stone-950/85 border border-stone-600/70 text-[8px] font-mono font-bold text-amber-300 leading-tight">
+                        {hk}
+                      </kbd>
+                    )}
                     <BuildingIcon type={t} size={22} />
-                    <span className="text-[9px] font-semibold text-stone-200 leading-none truncate max-w-[52px]">
+                    <span className="text-[9px] font-semibold text-stone-200 leading-none truncate max-w-[54px]">
                       {label.split(' ')[0]}
                     </span>
                   </button>
@@ -528,6 +552,17 @@ export function CommandTray({
                 disabled={(singleCarrier.storedAircraftIds?.length ?? 0) >= CARRIER_HANGAR_SLOTS}
                 onClick={() => {
                   audioEngine.play('ui_click');
+                  send({ type: 'cmd_carrier_train', carrierId: singleCarrier.id, unitType: 'bomber' });
+                }}
+                className="hud-btn px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-amber-200 disabled:opacity-40"
+                title="Deploy Bomber aboard Aircraft Carrier"
+              >
+                + Bomber
+              </button>
+              <button
+                disabled={(singleCarrier.storedAircraftIds?.length ?? 0) >= CARRIER_HANGAR_SLOTS}
+                onClick={() => {
+                  audioEngine.play('ui_click');
                   send({ type: 'cmd_carrier_train', carrierId: singleCarrier.id, unitType: 'recon_plane' });
                 }}
                 className="hud-btn px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-cyan-200 disabled:opacity-40"
@@ -700,9 +735,11 @@ export function CommandTray({
                 {selBuilding.type === 'library' && (
                   <button
                     onClick={onOpenTech}
-                    className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-stone-950 text-[11px] font-bold"
+                    title="Open Research & Tech [T]"
+                    className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-stone-950 text-[11px] font-bold inline-flex items-center gap-1.5"
                   >
-                    Open Research
+                    <span>Open Research</span>
+                    <kbd className="px-1 rounded bg-sky-950/30 text-[9px] font-mono">T</kbd>
                   </button>
                 )}
               </div>
@@ -755,8 +792,9 @@ export function CommandTray({
 
             {/* Train / Research / Missile buttons */}
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-              {BUILDINGS[selBuilding.type].trains.map((ut) => {
+              {BUILDINGS[selBuilding.type].trains.map((ut, trainIdx) => {
                 const uDef = UNITS[ut];
+                const hk = TRAIN_HOTKEY_KEYS[trainIdx];
                 const cost = ut === 'caravan' ? getCaravanCost(me.caravansBuilt) : uDef.cost;
                 const locked = !DEV_FREE_FAST_UPGRADES && me.age < uDef.minAge;
                 const capBlocked = ut === 'caravan' ? me.caravanCount >= me.caravanCap : me.pop + queuedPop + uDef.popCost > me.popCap;
@@ -766,14 +804,20 @@ export function CommandTray({
                   <button
                     key={ut}
                     disabled={!selBuilding.built || !canBuy}
-                    onMouseEnter={() => setTooltip({ title: `${label} (Pop ${uDef.popCost})`, desc: capBlocked ? `Population cap reached (${me.pop}/${me.popCap}${queuedPop > 0 ? `, +${queuedPop} queued` : ''})` : uDef.description, cost })}
+                    title={`Train ${label}${hk ? ` [${hk}]` : ''}`}
+                    onMouseEnter={() => setTooltip({ title: `${label}${hk ? ` [${hk}]` : ''} (Pop ${uDef.popCost})`, desc: capBlocked ? `Population cap reached (${me.pop}/${me.popCap}${queuedPop > 0 ? `, +${queuedPop} queued` : ''})` : uDef.description, cost })}
                     onMouseLeave={() => setTooltip(null)}
                     onClick={() => {
                       audioEngine.play('ui_click');
                       send({ type: 'cmd_train', buildingId: selBuilding.id, unitType: ut });
                     }}
-                    className="hud-btn shrink-0 min-w-[60px] h-[52px] rounded-xl flex flex-col items-center justify-center gap-0.5 px-2"
+                    className="relative hud-btn shrink-0 min-w-[62px] min-h-[54px] rounded-xl flex flex-col items-center justify-center gap-0.5 px-2"
                   >
+                    {hk && (
+                      <kbd className="absolute top-0.5 right-1 px-1 rounded bg-stone-950/85 border border-stone-600/70 text-[8px] font-mono font-bold text-amber-300 leading-tight">
+                        {hk}
+                      </kbd>
+                    )}
                     <UnitIcon type={ut} size={22} />
                     {capBlocked ? (
                       <span className="text-[8px] font-bold text-red-300 leading-none whitespace-nowrap rounded bg-red-950/80 px-1 py-0.5">

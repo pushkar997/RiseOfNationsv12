@@ -168,7 +168,10 @@ console.log('Running Epochs of Dominion headless simulation tests...');
       building.ownerId === 'p1' && building.type === 'woodcutter' && building.id !== firstProject.id &&
       building.tx === secondSite!.x && building.ty === secondSite!.y,
     )!;
-    assert.equal(citizen.targetId, secondProject.id, 'Builder assignment should point to the second project ID');
+    assert.equal(citizen.targetId, firstProject.id, 'Placing a second building queues it instead of pulling the builder off the first project');
+    assert.ok(citizen.buildQueue?.includes(secondProject.id), 'Second project should be queued on the busy builder');
+    // Explicitly stop the builder so we can test resuming a partial-progress project by ID
+    assert.equal(sim.handleCommand('p1', { type: 'cmd_stop', unitIds: [citizen.id] }), null);
     assert.equal(firstProject.buildProgress, savedProgress, 'Leaving a site should preserve its partial progress');
 
     const timberBeforeResume = p1.resources.timber;
@@ -291,7 +294,7 @@ console.log('Running Epochs of Dominion headless simulation tests...');
   if (DEV_FREEZE_BOTS) {
     console.log('  [SKIP] Bot builder retention (DEV_FREEZE_BOTS is active on develop)');
   } else {
-    sim.tick = 12;
+    sim.tick = 14;
     runBotAI(sim);
     const project = Array.from(sim.buildings.values()).find((building) => building.ownerId === 'bot' && building.type === 'library');
     assert.ok(project, 'The bot should start its first Library project');
@@ -1007,8 +1010,9 @@ console.log('Running Epochs of Dominion headless simulation tests...');
     cits.push(c);
   }
   simStd.step(TICK_DT);
-  const wcWorkers = cits.filter((c) => c.targetId === wc.id).length;
-  const farmWorkers = cits.filter((c) => c.targetId === farm1.id).length;
+  const allP1Cits = Array.from(simStd.units.values()).filter((c) => c.ownerId === 'p1' && c.type === 'citizen');
+  const wcWorkers = allP1Cits.filter((c) => c.targetId === wc.id).length;
+  const farmWorkers = allP1Cits.filter((c) => c.targetId === farm1.id).length;
   assert.ok(wcWorkers <= 5 && wcWorkers >= 4, `Woodcutter should fill up to 5 workers, got ${wcWorkers}`);
   assert.equal(farmWorkers, 1, `Farm should cap at 1 worker, got ${farmWorkers}`);
   console.log('  [PASS] Standard 75% speed tuning & RoN full-capacity citizen assignment (Woodcutter 5, Farm 1)');

@@ -1,4 +1,4 @@
-import type {
+import type { BotDifficulty,
   AgeIndex,
   BuildingType,
   LibraryTrack,
@@ -931,7 +931,7 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 6,
     trainTime: 7,
     popCost: 1,
-    counters: { light_infantry: 1.35, heavy_infantry: 1.2 },
+    counters: { light_infantry: 1.35, heavy_infantry: 1.4 },
     isCombat: true,
     description: 'Ranged skirmisher. Strong against infantry in formation.',
   },
@@ -985,7 +985,7 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 6.5,
     trainTime: 13,
     popCost: 2,
-    counters: { building: 2.8 },
+    counters: { building: 2.8, light_ship: 1.6, warship: 1.6, bombard_ship: 1.6, submarine: 1.6, transport_ship: 1.6, fishing_boat: 1.6, aircraft_carrier: 1.6 },
     isCombat: true,
     splashRadius: 1.1,
     description: 'Long-range building & fortification breaker.',
@@ -1058,10 +1058,10 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 8.5,
     trainTime: 10,
     popCost: 2,
-    counters: { fighter: 2.2, bomber: 2.6 },
+    counters: { fighter: 2.2, bomber: 2.6, helicopter: 2.2, recon_plane: 2.0 },
     isCombat: true,
     canTargetAir: true,
-    description: 'Mobile ground-to-air defense that intercepts Fighters & Bombers.',
+    description: 'Mobile ground-to-air defense that intercepts Fighters, Bombers & Helicopters.',
   },
   fighter: {
     type: 'fighter',
@@ -1077,7 +1077,7 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 9,
     trainTime: 12,
     popCost: 2,
-    counters: { fighter: 1.9, bomber: 2.4 },
+    counters: { fighter: 1.9, bomber: 2.4, helicopter: 1.8, recon_plane: 2.2 },
     isCombat: true,
     isFlying: true,
     canTargetAir: true,
@@ -1175,7 +1175,7 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 8.5,
     trainTime: 9,
     popCost: 1,
-    counters: { warship: 1.35, submarine: 1.9, transport_ship: 1.6, light_ship: 1.2, fighter: 1.35, bomber: 1.5 },
+    counters: { submarine: 1.9, transport_ship: 1.6, fishing_boat: 1.5, light_ship: 1.2, fighter: 1.35, bomber: 1.5, helicopter: 1.4, recon_plane: 1.5 },
     isCombat: true,
     isNaval: true,
     canTargetAir: true,
@@ -1195,11 +1195,12 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 7,
     trainTime: 12,
     popCost: 2,
-    counters: { light_ship: 1.4, building: 1.6, transport_ship: 1.5 },
+    counters: { light_ship: 1.4, building: 1.6, transport_ship: 1.5, fighter: 1.15, bomber: 1.25, helicopter: 1.2 },
     isCombat: true,
     isNaval: true,
+    canTargetAir: true,
     splashRadius: 0.7,
-    description: 'Armored ocean warship with heavy broadsides.',
+    description: 'Armored ocean warship with heavy broadsides & fleet anti-air defense.',
   },
   bombard_ship: {
     type: 'bombard_ship',
@@ -1215,11 +1216,12 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 8,
     trainTime: 15,
     popCost: 3,
-    counters: { building: 2.6, warship: 1.35 },
+    counters: { building: 2.6, warship: 1.35, light_ship: 1.4, fighter: 1.25, bomber: 1.4, helicopter: 1.3 },
     isCombat: true,
     isNaval: true,
+    canTargetAir: true,
     splashRadius: 1.3,
-    description: 'Long-range siege vessel. Devastates coastal forts, cities & fleets.',
+    description: 'Long-range siege vessel with heavy AA batteries. Devastates coastal forts, cities & fleets.',
   },
   submarine: {
     type: 'submarine',
@@ -1235,10 +1237,10 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 7.5,
     trainTime: 13,
     popCost: 2,
-    counters: { warship: 2.0, bombard_ship: 2.2, transport_ship: 2.0 },
+    counters: { warship: 2.0, bombard_ship: 2.2, aircraft_carrier: 2.0, transport_ship: 2.0 },
     isCombat: true,
     isNaval: true,
-    description: 'Stealthed torpedo specialist. Heavy damage against Warships, Battleships & Transports; revealed by Light Ships, Aircraft & Towers.',
+    description: 'Stealthed torpedo specialist. Heavy damage against Warships, Battleships, Carriers & Transports; revealed by Light Ships, Aircraft & Towers.',
   },
   aircraft_carrier: {
     type: 'aircraft_carrier',
@@ -1254,11 +1256,11 @@ export const UNITS: Record<UnitType, UnitDef> = {
     vision: 9.5,
     trainTime: 18,
     popCost: 3,
-    counters: { fighter: 1.6, bomber: 1.8 },
+    counters: { fighter: 1.6, bomber: 1.8, helicopter: 1.5, recon_plane: 1.6 },
     isCombat: true,
     isNaval: true,
     canTargetAir: true,
-    description: 'Mobile sea Airbase (+3 hangar slots). Rearms, refuels, and repairs friendly aircraft at sea.',
+    description: 'Mobile sea Airbase (+3 hangar slots). Deploys Fighters, Bombers & Recon, and rearms/repairs aircraft at sea.',
   },
   transport_ship: {
     type: 'transport_ship',
@@ -2072,4 +2074,117 @@ export function getAncientRuins(map: MapData): AncientRuin[] {
     ruins.push({ id: `ruin_${ruins.length + 1}`, x: c.x, y: c.y, claimed: false });
   }
   return ruins;
+}
+
+// ===== Bot Difficulty (Rise of Nations style Easy / Normal / Hard / Expert) =====
+export interface BotDifficultyProfile {
+  id: BotDifficulty;
+  label: string;
+  description: string;
+  /** AI decision cadence in simulation ticks (10 ticks = 1s). */
+  decisionTicks: number;
+  /** Multiplier on resources gathered by this bot's citizens. */
+  economyMult: number;
+  citizenTarget: number;
+  /** Max land military units the bot keeps training toward. */
+  armyCap: number;
+  /** Land army size needed before launching an attack wave. */
+  attackWaveSize: number;
+  /** Earliest match time (seconds) the bot launches offensive waves. */
+  raidDelaySec: number;
+  /** Earliest match time (seconds) the bot starts an age-up. */
+  ageUpDelaySec: number;
+  /** Train units that counter the enemy army composition. */
+  counterCompose: boolean;
+  /** Focus attacks on siege, ranged and damaged enemies. */
+  focusFire: boolean;
+  /** Coordinate fleet with land pushes and pick naval counters. */
+  navalCoordination: boolean;
+  /** Minimum seconds between offensive attack waves so attacks come in distinct waves. */
+  waveCooldownSec: number;
+}
+
+export const BOT_DIFFICULTY_ORDER: BotDifficulty[] = ['easy', 'normal', 'hard', 'expert'];
+export const DEFAULT_BOT_DIFFICULTY: BotDifficulty = 'normal';
+
+export const BOT_DIFFICULTIES: Record<BotDifficulty, BotDifficultyProfile> = {
+  easy: {
+    id: 'easy', label: 'Easy',
+    description: 'Relaxed pace: 0.7x economy, small army, 6 min grace period and slow age-ups.',
+    decisionTicks: 24, economyMult: 0.7, citizenTarget: 5, armyCap: 8, attackWaveSize: 8,
+    raidDelaySec: 360, ageUpDelaySec: 240, waveCooldownSec: 90, counterCompose: false, focusFire: false, navalCoordination: false,
+  },
+  normal: {
+    id: 'normal', label: 'Normal',
+    description: 'Fair skirmish (1.0x economy), 3.5 min grace period, moderate waves and steady ages.',
+    decisionTicks: 14, economyMult: 1.0, citizenTarget: 7, armyCap: 14, attackWaveSize: 5,
+    raidDelaySec: 210, ageUpDelaySec: 60, waveCooldownSec: 65, counterCompose: false, focusFire: false, navalCoordination: false,
+  },
+  hard: {
+    id: 'hard', label: 'Hard',
+    description: 'Strong opponent (1.08x economy), 2.5 min grace period, builds counter-units and naval support.',
+    decisionTicks: 11, economyMult: 1.08, citizenTarget: 8, armyCap: 19, attackWaveSize: 6,
+    raidDelaySec: 150, ageUpDelaySec: 30, waveCooldownSec: 50, counterCompose: true, focusFire: false, navalCoordination: true,
+  },
+  expert: {
+    id: 'expert', label: 'Expert',
+    description: 'Beatable challenge (1.18x economy), 1.0s cadence, 2 min grace period, smart counters & focus fire.',
+    decisionTicks: 10, economyMult: 1.18, citizenTarget: 9, armyCap: 24, attackWaveSize: 6,
+    raidDelaySec: 120, ageUpDelaySec: 0, waveCooldownSec: 40, counterCompose: true, focusFire: true, navalCoordination: true,
+  },
+};
+
+export function normalizeBotDifficulty(value: unknown): BotDifficulty {
+  return value === 'easy' || value === 'normal' || value === 'hard' || value === 'expert' ? value : DEFAULT_BOT_DIFFICULTY;
+}
+
+// ===== Land / Naval Combat Chemistry (Rise of Nations rules) =====
+export const NAVAL_SHIP_TYPES: UnitType[] = ['fishing_boat', 'light_ship', 'warship', 'bombard_ship', 'submarine', 'aircraft_carrier', 'transport_ship'];
+/** Light / wooden hulls: arrows and musket fire hurt these more than armored warships. */
+const LIGHT_HULLS: UnitType[] = ['light_ship', 'fishing_boat', 'transport_ship'];
+const FOOT_AND_RANGED: UnitType[] = ['light_infantry', 'heavy_infantry', 'ranged', 'scout'];
+
+export const RANGED_VS_LIGHT_SHIP_MULT = 0.6;
+export const RANGED_VS_HEAVY_SHIP_MULT = 0.4;
+export const LIGHT_SHIP_VS_FOOT_MULT = 1.2;
+export const TOWER_FORT_VS_SHIP_MULT = 1.6;
+
+export function isNavalUnit(type: UnitType): boolean {
+  return Boolean(UNITS[type]?.isNaval);
+}
+
+/**
+ * Can this unit attack ships sitting on water?
+ * Ships and aircraft can; siege/artillery can; ranged land units (range >= 2 tiles, e.g. Archers,
+ * Light Cavalry / horse archers, Anti-Air) can. Melee land units (Infantry, Spearmen, Cavalry, Scouts) cannot.
+ */
+export function canAttackNaval(type: UnitType): boolean {
+  const def = UNITS[type];
+  if (!def || !def.isCombat || def.attack <= 0) return false;
+  if (def.isNaval || def.isFlying) return true;
+  if (type === 'siege') return true;
+  return def.range >= 2;
+}
+
+/** Damage multiplier of attacker vs target unit, combining the counter table with naval-vs-land rules. */
+export function getCombatMultiplier(attacker: UnitType, target: UnitType): number {
+  const a = UNITS[attacker];
+  const t = UNITS[target];
+  let mult = a.counters[target] ?? 1;
+  if (t.isNaval && !a.isNaval && !a.isFlying) {
+    // Ranged land fire vs ships is reduced; siege keeps its anti-ship bonus from the counter table.
+    if (attacker !== 'siege') mult *= LIGHT_HULLS.includes(target) ? RANGED_VS_LIGHT_SHIP_MULT : RANGED_VS_HEAVY_SHIP_MULT;
+  }
+  if (a.isNaval && !t.isNaval && !t.isFlying && attacker === 'light_ship' && FOOT_AND_RANGED.includes(target)) {
+    mult *= LIGHT_SHIP_VS_FOOT_MULT;
+  }
+  return mult;
+}
+
+/** Multiplier for defensive buildings (Towers, Forts, Cities) firing at a unit. */
+export function getBuildingVsUnitMultiplier(building: BuildingType, target: UnitType): number {
+  if (!UNITS[target]?.isNaval) return 1;
+  if (building === 'tower' || building === 'fort') return TOWER_FORT_VS_SHIP_MULT;
+  if (building === 'city') return 1.25;
+  return 1;
 }

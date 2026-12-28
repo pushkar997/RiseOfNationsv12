@@ -12,8 +12,9 @@ import type {
 } from '../../shared/types';
 import { audioEngine } from './audio/AudioEngine';
 import { AudioSettings } from './components/AudioSettings';
-import { CommandTray } from './components/CommandTray';
+import { BUILD_HOTKEYS, CommandTray, TRAIN_HOTKEY_KEYS } from './components/CommandTray';
 import { DiplomacyDrawer } from './components/DiplomacyDrawer';
+import { HotkeyHelp } from './components/HotkeyHelp';
 import { Lobby } from './components/Lobby';
 import { Minimap } from './components/Minimap';
 import { TechPopover } from './components/TechPopover';
@@ -53,6 +54,23 @@ export function App() {
   const [techOpen, setTechOpen] = useState(false);
   const [diplomacyOpen, setDiplomacyOpen] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [buildTab, setBuildTab] = useState<'civic' | 'military'>('civic');
+  type MilSubSection = 'infantry' | 'ranged' | 'cavalry' | 'siege' | 'aircraft' | 'naval';
+  const MIL_SUB_ORDER: MilSubSection[] = ['infantry', 'ranged', 'cavalry', 'siege', 'aircraft', 'naval'];
+  const MIL_SUB_LABELS: Record<MilSubSection, string> = {
+    infantry: 'Infantry',
+    ranged: 'Ranged',
+    cavalry: 'Cavalry',
+    siege: 'Siege',
+    aircraft: 'Aircraft',
+    naval: 'Naval',
+  };
+  const [milSubOpen, setMilSubOpen] = useState(false);
+  const [activeMilSub, setActiveMilSub] = useState<MilSubSection>('infantry');
+  const [controlGroups, setControlGroups] = useState<Record<number, { unitIds: string[]; buildingId: string | null }>>({});
+  const lastGroupTapRef = useRef<{ num: number; ts: number }>({ num: -1, ts: 0 });
+  const idleMilitaryCursorRef = useRef(0);
   const [handMode, setHandMode] = useState(true);
   const unfinishedProjectCycleRef = useRef(0);
   const [muted, setMuted] = useState(() => audioEngine.getSettings().muted);
@@ -371,54 +389,144 @@ export function App() {
     rendererRef.current?.centerOnTile(chosen.x, chosen.y);
   };
 
-  const jumpToResearch = () => {
+  const selectIdleMilitary = () => {
     if (!snapshot || !playerId) return;
-    const researchBldgs = snapshot.buildings.filter(
-      (b) => b.ownerId === playerId && b.built && (b.type === 'university' || b.type === 'library'),
+    const idleMil = snapshot.units.filter(
+      (u) => u.ownerId === playerId && UNITS[u.type].isCombat && !UNITS[u.type].isNaval && !UNITS[u.type].isFlying && u.type !== 'scout' && u.state === 'idle' && !u.garrisonedIn,
     );
-    if (researchBldgs.length === 0) {
-      setTechOpen(true);
+    if (idleMil.length === 0) {
+      showToast('No idle military units');
       return;
     }
-    const picked = researchBldgs[researchCycleRef.current % researchBldgs.length];
-    researchCycleRef.current = (researchCycleRef.current + 1) % researchBldgs.length;
+    const picked = idleMil[idleMilitaryCursorRef.current % idleMil.length];
+    idleMilitaryCursorRef.current = (idleMilitaryCursorRef.current + 1) % idleMil.length;
+    rendererRef.current!.selectedUnitIds = new Set([picked.id]);
+    rendererRef.current!.selectedBuildingId = null;
+    rendererRef.current!.centerOnTile(picked.x, picked.y);
+    setSelectedUnitIds([picked.id]);
+    setSelectedBuildingId(null);
+    audioEngine.play('unit_select');
+    showToast(`Idle ${UNITS[picked.type].name} (${idleMil.length} idle)`);
+  };
+
+  const jumpToCapitalOrCity = () => {
+    if (!snapshot || !playerId) return;
+    const cities = snapshot.buildings
+      .filter((b) => b.ownerId === playerId && b.type === 'city' && b.built)
+      .sort((a, b) => (b.isCapital ? 1 : 0) - (a.isCapital ? 1 : 0));
+    if (cities.length === 0) return;
+    const picked = cities[cityCycleRef.current % cities.length];
+    cityCycleRef.current = (cityCycleRef.current + 1) % cities.length;
     rendererRef.current!.selectedUnitIds.clear();
     rendererRef.current!.selectedBuildingId = picked.id;
     rendererRef.current!.centerOnTile(picked.tx + picked.size * 0.5, picked.ty + picked.size * 0.5);
     setSelectedUnitIds([]);
     setSelectedBuildingId(picked.id);
     audioEngine.play('ui_click');
-    if (picked.type === 'library') setTechOpen(true);
+  };
+
+  const jumpToResearch = () => {
+    if (!snapshot || !playerId) return;
+    audioEngine.play('ui_click');
+    // 1-click access to Research & Tech popover; also center on Library if built
+    const lib = snapshot.buildings.find((b) => b.ownerId === playerId && b.built && b.type === 'library');
+    if (lib && rendererRef.current) {
+      rendererRef.current.selectedUnitIds.clear();
+      rendererRef.current.selectedBuildingId = lib.id;
+      setSelectedUnitIds([]);
+      setSelectedBuildingId(lib.id);
+    }
+    setTechOpen((v) => !v);
+  };
+
+  const focusMilitarySubSection = (sub: MilSubSection) => {
+    if (!snapshot || !playerId || !rendererRef.current) return;
+    setActiveMilSub(sub);
+    setMilSubOpen(true);
+    const myBldgs = snapshot.buildings.filter((b) => b.ownerId === playerId && b.built);
+    const myUnits = snapshot.units.filter((u) => u.ownerId === playerId && !u.garrisonedIn);
+    let bTypes: BuildingType[] = [];
+    let uTypes: string[] = [];
+    if (sub === 'infantry') {
+      bTypes = ['barracks', 'fort'];
+      uTypes = ['light_infantry', 'heavy_infantry'];
+    } else if (sub === 'ranged') {
+      bTypes = ['barracks'];
+      uTypes = ['ranged'];
+    } else if (sub === 'cavalry') {
+      bTypes = ['stable'];
+      uTypes = ['cavalry', 'light_cavalry'];
+    } else if (sub === 'siege') {
+      bTypes = ['siege_factory'];
+      uTypes = ['siege', 'anti_air', 'supply_wagon'];
+    } else if (sub === 'aircraft') {
+      bTypes = ['airbase'];
+      uTypes = ['fighter', 'bomber', 'helicopter', 'recon_plane', 'aircraft_carrier'];
+    } else if (sub === 'naval') {
+      bTypes = ['dock'];
+      uTypes = ['light_ship', 'warship', 'bombard_ship', 'submarine', 'aircraft_carrier', 'transport_ship'];
+    }
+    const matchingUnits = myUnits.filter((u) => uTypes.includes(u.type));
+    const matchingBldgs = myBldgs.filter((b) => bTypes.includes(b.type));
+    if (matchingUnits.length > 0) {
+      const ids = matchingUnits.map((u) => u.id);
+      rendererRef.current.selectedUnitIds = new Set(ids);
+      rendererRef.current.selectedBuildingId = null;
+      rendererRef.current.centerOnTile(matchingUnits[0].x, matchingUnits[0].y);
+      setSelectedUnitIds(ids);
+      setSelectedBuildingId(null);
+      audioEngine.play('unit_select');
+      showToast(`Military · ${MIL_SUB_LABELS[sub]} (${matchingUnits.length})`);
+    } else if (matchingBldgs.length > 0) {
+      const b = matchingBldgs[0];
+      rendererRef.current.selectedUnitIds.clear();
+      rendererRef.current.selectedBuildingId = b.id;
+      rendererRef.current.centerOnTile(b.tx + b.size * 0.5, b.ty + b.size * 0.5);
+      setSelectedUnitIds([]);
+      setSelectedBuildingId(b.id);
+      audioEngine.play('ui_click');
+      showToast(`Military · ${MIL_SUB_LABELS[sub]} (${BUILDINGS[b.type].name})`);
+    } else {
+      showToast(`Military · ${MIL_SUB_LABELS[sub]} (none built yet)`);
+    }
   };
 
   const jumpToMilitary = () => {
     if (!snapshot || !playerId) return;
-    const milBldgs = snapshot.buildings.filter(
-      (b) => b.ownerId === playerId && b.built && (b.type === 'barracks' || b.type === 'stable' || b.type === 'siege_factory' || b.type === 'fort'),
-    );
-    const landArmy = snapshot.units.filter(
-      (u) => u.ownerId === playerId && UNITS[u.type].isCombat && !UNITS[u.type].isNaval && !UNITS[u.type].isFlying && !u.garrisonedIn,
-    );
-    if (milBldgs.length > 0 && (militaryCycleRef.current % (milBldgs.length + (landArmy.length > 0 ? 1 : 0))) < milBldgs.length) {
-      const idx = militaryCycleRef.current % milBldgs.length;
-      militaryCycleRef.current++;
-      const b = milBldgs[idx];
-      rendererRef.current!.selectedUnitIds.clear();
-      rendererRef.current!.selectedBuildingId = b.id;
-      rendererRef.current!.centerOnTile(b.tx + b.size * 0.5, b.ty + b.size * 0.5);
+    // Repeated clicks cycle through Military sub-sections: Infantry -> Ranged -> Cavalry -> Siege -> Aircraft -> Naval
+    const nextIdx = milSubOpen ? (MIL_SUB_ORDER.indexOf(activeMilSub) + 1) % MIL_SUB_ORDER.length : 0;
+    focusMilitarySubSection(MIL_SUB_ORDER[nextIdx]);
+  };
+
+  const recallControlGroup = (num: number) => {
+    if (!snapshot || !playerId || !rendererRef.current) return;
+    const grp = controlGroups[num];
+    if (!grp) return;
+    const now = Date.now();
+    const isDoubleTap = lastGroupTapRef.current.num === num && now - lastGroupTapRef.current.ts < 400;
+    lastGroupTapRef.current = { num, ts: now };
+    if (grp.buildingId) {
+      const b = snapshot.buildings.find((x) => x.id === grp.buildingId && x.ownerId === playerId);
+      if (!b) return;
+      rendererRef.current.selectedUnitIds.clear();
+      rendererRef.current.selectedBuildingId = b.id;
       setSelectedUnitIds([]);
       setSelectedBuildingId(b.id);
+      if (isDoubleTap) rendererRef.current.centerOnTile(b.tx + b.size * 0.5, b.ty + b.size * 0.5);
       audioEngine.play('ui_click');
-    } else if (landArmy.length > 0) {
-      militaryCycleRef.current++;
-      const ids = landArmy.map((u) => u.id);
-      rendererRef.current!.selectedUnitIds = new Set(ids);
-      rendererRef.current!.selectedBuildingId = null;
-      rendererRef.current!.centerOnTile(landArmy[0].x, landArmy[0].y);
-      setSelectedUnitIds(ids);
-      setSelectedBuildingId(null);
-      audioEngine.play('unit_select');
+      return;
     }
+    const alive = grp.unitIds.filter((id) => snapshot.units.some((u) => u.id === id && u.ownerId === playerId && !u.garrisonedIn));
+    if (alive.length === 0) return;
+    rendererRef.current.selectedUnitIds = new Set(alive);
+    rendererRef.current.selectedBuildingId = null;
+    setSelectedUnitIds(alive);
+    setSelectedBuildingId(null);
+    if (isDoubleTap) {
+      const u0 = snapshot.units.find((u) => u.id === alive[0]);
+      if (u0) rendererRef.current.centerOnTile(u0.x, u0.y);
+    }
+    audioEngine.play('unit_select');
   };
 
   const jumpToAirForce = () => {
@@ -498,6 +606,194 @@ export function App() {
     audioEngine.play('ui_click');
   };
 
+  // Global RoN-style keyboard shortcuts & Control Groups (capture phase so context hotkeys prevent WASD pan)
+  const hotkeyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  hotkeyHandlerRef.current = (e: KeyboardEvent) => {
+    if (!snapshot || !me || snapshot.phase !== 'playing') return;
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+    if (e.metaKey || e.altKey) return;
+
+    const key = e.key;
+    const upper = key.toUpperCase();
+
+    // Hotkey help (? or F1)
+    if (key === '?' || key === 'F1') {
+      e.preventDefault();
+      setHelpOpen((v) => !v);
+      return;
+    }
+
+    // Escape: close popovers, cancel modes, or deselect
+    if (key === 'Escape') {
+      if (helpOpen) { e.preventDefault(); setHelpOpen(false); return; }
+      if (techOpen) { e.preventDefault(); setTechOpen(false); return; }
+      if (diplomacyOpen) { e.preventDefault(); setDiplomacyOpen(false); return; }
+      if (audioOpen) { e.preventDefault(); setAudioOpen(false); return; }
+      if (activeBuildMode || targetActive) {
+        enterBuildMode(null);
+        enterTargetMode(null);
+        return;
+      }
+      if (milSubOpen) setMilSubOpen(false);
+      if (selectedUnitIds.length > 0 || selectedBuildingId) {
+        rendererRef.current?.selectedUnitIds.clear();
+        if (rendererRef.current) rendererRef.current.selectedBuildingId = null;
+        setSelectedUnitIds([]);
+        setSelectedBuildingId(null);
+      }
+      return;
+    }
+
+    // Control groups: Ctrl+1..9 assign, 1..9 recall (double-tap centers)
+    if (/^[1-9]$/.test(key)) {
+      const num = Number(key);
+      e.preventDefault();
+      if (e.ctrlKey) {
+        if (selectedUnitIds.length > 0 || selectedBuildingId) {
+          setControlGroups((prev) => ({
+            ...prev,
+            [num]: { unitIds: [...selectedUnitIds], buildingId: selectedBuildingId },
+          }));
+          showToast(`Assigned Control Group ${num}`);
+          audioEngine.play('ui_click');
+        }
+      } else {
+        recallControlGroup(num);
+      }
+      return;
+    }
+    if (e.ctrlKey) return;
+
+    // Period (.) = Idle Citizen, Comma (,) = Idle Military, Home / Space = Capital/Cities
+    if (key === '.') {
+      e.preventDefault();
+      selectIdleCitizen();
+      return;
+    }
+    if (key === ',') {
+      e.preventDefault();
+      selectIdleMilitary();
+      return;
+    }
+    if (key === 'Home' || key === ' ') {
+      e.preventDefault();
+      jumpToCapitalOrCity();
+      return;
+    }
+
+    // Delete / Backspace = Disband selected units or non-capital building
+    if (key === 'Delete' || key === 'Backspace') {
+      if (selectedUnitIds.length > 0) {
+        e.preventDefault();
+        send({ type: 'cmd_delete', entityIds: selectedUnitIds });
+        return;
+      }
+      if (selectedBuildingId) {
+        const b = snapshot.buildings.find((x) => x.id === selectedBuildingId && x.ownerId === me.id);
+        if (b && !b.isCapital) {
+          e.preventDefault();
+          send({ type: 'cmd_delete', entityIds: [b.id] });
+          return;
+        }
+      }
+    }
+
+    const selUnits = snapshot.units.filter((u) => selectedUnitIds.includes(u.id));
+    const selBuilding = selectedBuildingId ? snapshot.buildings.find((b) => b.id === selectedBuildingId && b.ownerId === me.id) : undefined;
+    const hasCitizen = selUnits.some((u) => u.type === 'citizen');
+    const hasCombat = selUnits.some((u) => UNITS[u.type].isCombat);
+
+    // Context-sensitive: Citizen Build Menu hotkeys
+    if (hasCitizen) {
+      if (key === 'Tab') {
+        e.preventDefault();
+        setBuildTab((t) => (t === 'civic' ? 'military' : 'civic'));
+        audioEngine.play('ui_click');
+        return;
+      }
+      const tabHotkeys = BUILD_HOTKEYS[buildTab];
+      for (const [bType, hk] of Object.entries(tabHotkeys)) {
+        if (hk === upper) {
+          const bt = bType as BuildingType;
+          const def = BUILDINGS[bt];
+          if (bt === 'wonder' && !snapshot.wonderVictory) continue;
+          if (me.age < def.minAge) continue;
+          e.preventDefault();
+          audioEngine.play('ui_click');
+          enterBuildMode(activeBuildMode === bt ? null : bt);
+          return;
+        }
+      }
+    }
+
+    // Context-sensitive: Building Train Menu hotkeys (Q W E R F G Z)
+    if (selBuilding && selBuilding.built) {
+      const slotIdx = (TRAIN_HOTKEY_KEYS as readonly string[]).indexOf(upper);
+      if (slotIdx >= 0 && slotIdx < BUILDINGS[selBuilding.type].trains.length) {
+        const ut = BUILDINGS[selBuilding.type].trains[slotIdx];
+        e.preventDefault();
+        audioEngine.play('ui_click');
+        send({ type: 'cmd_train', buildingId: selBuilding.id, unitType: ut });
+        return;
+      }
+    }
+
+    // Context-sensitive: Military unit commands (A Attack-Move, X Stop, P Patrol)
+    if (selUnits.length > 0) {
+      if (upper === 'X') {
+        e.preventDefault();
+        audioEngine.play('ui_click');
+        send({ type: 'cmd_stop', unitIds: selUnits.map((u) => u.id) });
+        return;
+      }
+      if (upper === 'A' && hasCombat) {
+        e.preventDefault();
+        audioEngine.play('ui_click');
+        enterTargetMode('attack_move');
+        return;
+      }
+      if (upper === 'P' && selUnits.some((u) => u.type === 'fighter' || u.type === 'recon_plane')) {
+        e.preventDefault();
+        audioEngine.play('ui_click');
+        enterTargetMode('patrol');
+        return;
+      }
+    }
+
+    // Global navigation hotkeys (when not consumed by context menus above)
+    if (upper === 'T') {
+      e.preventDefault();
+      jumpToResearch();
+      return;
+    }
+    if (upper === 'M') {
+      e.preventDefault();
+      jumpToMilitary();
+      return;
+    }
+    if (upper === 'N') {
+      e.preventDefault();
+      jumpToNavy();
+      return;
+    }
+    if (upper === 'V') {
+      e.preventDefault();
+      jumpToAirForce();
+      return;
+    }
+    if (upper === 'B') {
+      e.preventDefault();
+      jumpToUnfinished();
+      return;
+    }
+  };
+
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => hotkeyHandlerRef.current(e);
+    window.addEventListener('keydown', listener, true);
+    return () => window.removeEventListener('keydown', listener, true);
+  }, []);
+
   if (!mapData || !snapshot || !me) {
     return (
       <Lobby
@@ -525,9 +821,10 @@ export function App() {
         idleCitizenCount={idleCitizens.length}
         onSelectIdleCitizen={handleSelectIdleCitizen}
         onToggleFps={() => setShowFps((v) => !v)}
-        onOpenTech={() => setTechOpen(true)}
+        onOpenTech={() => setTechOpen((v) => !v)}
         onOpenDiplomacy={() => setDiplomacyOpen(true)}
         onOpenAudio={() => setAudioOpen(true)}
+        onOpenHelp={() => setHelpOpen((v) => !v)}
         muted={muted}
         onToggleMute={() => {
           audioEngine.unlock();
@@ -599,38 +896,75 @@ export function App() {
               </button>
             )}
 
-            {/* 3. Research / Knowledge */}
+            {/* 3. Research / Knowledge (1-click open + [T] hotkey) */}
             <button
               onClick={jumpToResearch}
-              className={`hud-panel hud-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-sky-200 flex items-center justify-between gap-2 whitespace-nowrap shadow-lg ${
-                scholarsNeeded ? 'ring-1 ring-sky-400/60' : ''
+              className={`hud-panel hud-btn min-h-[38px] px-2.5 py-2 rounded-xl text-[11px] font-bold text-sky-200 flex items-center justify-between gap-2 whitespace-nowrap shadow-lg ${
+                scholarsNeeded || techOpen ? 'ring-1 ring-sky-400/70' : ''
               }`}
-              title="Cycle University / Library & open Research"
+              title="Open Research & Tech (1 click) [T]"
             >
               <span className="flex items-center gap-1.5">
                 <span aria-hidden="true">📜</span>
                 {navExpanded && <span className="hidden sm:inline">Research</span>}
               </span>
-              <span className="px-1.5 py-0.5 rounded-md bg-sky-500/20 text-sky-200 text-[10px] tabular-nums">
-                {researchBldgs.length > 0 ? `${me.totalTechsCount}/28` : 'Open'}
+              <span className="flex items-center gap-1">
+                <span className="px-1.5 py-0.5 rounded-md bg-sky-500/20 text-sky-200 text-[10px] tabular-nums">
+                  {researchBldgs.length > 0 ? `${me.totalTechsCount}/28` : 'Open'}
+                </span>
+                <kbd className="hidden sm:inline px-1 rounded bg-stone-900/80 border border-stone-600/70 text-[9px] font-mono text-sky-300">T</kbd>
               </span>
             </button>
 
-            {/* 4. Military */}
-            <button
-              onClick={jumpToMilitary}
-              onDoubleClick={selectAllArmy}
-              className="hud-panel hud-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-red-200 flex items-center justify-between gap-2 whitespace-nowrap shadow-lg"
-              title="Cycle Military buildings & land armies (double-click to select all army)"
-            >
-              <span className="flex items-center gap-1.5">
-                <span aria-hidden="true">⚔</span>
-                {navExpanded && <span className="hidden sm:inline">Military</span>}
-              </span>
-              <span className="px-1.5 py-0.5 rounded-md bg-red-500/20 text-red-200 text-[10px] tabular-nums">
-                {combatCount}
-              </span>
-            </button>
+            {/* 4. Military (click repeatedly to cycle Infantry / Ranged / Cavalry / Siege / Aircraft / Naval, or tap sub-tabs) */}
+            <div className="relative flex flex-col gap-1">
+              <button
+                onClick={jumpToMilitary}
+                onDoubleClick={selectAllArmy}
+                className={`hud-panel hud-btn min-h-[38px] px-2.5 py-2 rounded-xl text-[11px] font-bold text-red-200 flex items-center justify-between gap-2 whitespace-nowrap shadow-lg ${
+                  milSubOpen ? 'ring-1 ring-red-400/70' : ''
+                }`}
+                title="Tap repeatedly to cycle Infantry → Ranged → Cavalry → Siege → Aircraft → Naval [M] (double-click: All Army)"
+              >
+                <span className="flex items-center gap-1.5">
+                  <span aria-hidden="true">⚔</span>
+                  {navExpanded && (
+                    <span className="hidden sm:inline">
+                      {milSubOpen ? MIL_SUB_LABELS[activeMilSub] : 'Military'}
+                    </span>
+                  )}
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="px-1.5 py-0.5 rounded-md bg-red-500/20 text-red-200 text-[10px] tabular-nums">
+                    {combatCount}
+                  </span>
+                  <kbd className="hidden sm:inline px-1 rounded bg-stone-900/80 border border-stone-600/70 text-[9px] font-mono text-red-300">M</kbd>
+                </span>
+              </button>
+              {milSubOpen && (
+                <div className="hud-panel rounded-xl p-1.5 grid grid-cols-2 gap-1 shadow-xl">
+                  {MIL_SUB_ORDER.map((sub) => (
+                    <button
+                      key={sub}
+                      onClick={() => focusMilitarySubSection(sub)}
+                      className={`min-h-[32px] px-2 py-1 rounded-lg text-[10px] font-bold text-left transition ${
+                        activeMilSub === sub
+                          ? 'bg-red-500/85 text-white'
+                          : 'bg-stone-900/75 text-stone-200 hover:bg-stone-800'
+                      }`}
+                    >
+                      {MIL_SUB_LABELS[sub]}
+                    </button>
+                  ))}
+                  <button
+                    onClick={selectAllArmy}
+                    className="col-span-2 min-h-[30px] px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-500/40"
+                  >
+                    All Army ({combatCount})
+                  </button>
+                </div>
+              )}
+            </div>
 
             {/* 5. Air Force */}
             <button
@@ -757,6 +1091,25 @@ export function App() {
       {/* Bottom-Left Minimap */}
       <Minimap mapData={mapData} snapshot={snapshot} renderer={rendererRef.current} />
 
+      {/* Active Control Groups Strip */}
+      {Object.keys(controlGroups).length > 0 && (
+        <div className="pointer-events-auto fixed bottom-2.5 left-1/2 -translate-x-1/2 sm:left-[184px] sm:translate-x-0 sm:bottom-[104px] z-20 flex items-center gap-1">
+          {Object.keys(controlGroups)
+            .map(Number)
+            .sort((a, b) => a - b)
+            .map((num) => (
+              <button
+                key={num}
+                onClick={() => recallControlGroup(num)}
+                title={`Control Group ${num} (press ${num} to select, double-tap to center)`}
+                className="hud-panel hud-btn min-w-[28px] h-7 px-1.5 rounded-lg text-[10px] font-mono font-bold text-amber-200"
+              >
+                {num}
+              </button>
+            ))}
+        </div>
+      )}
+
       {/* Bottom-Center/Right Context Command Tray */}
       <CommandTray
         me={me}
@@ -764,6 +1117,8 @@ export function App() {
         selectedUnitIds={selectedUnitIds}
         selectedBuildingId={selectedBuildingId}
         activeBuildMode={activeBuildMode}
+        buildTab={buildTab}
+        onChangeBuildTab={setBuildTab}
         targetActive={targetActive}
         onEnterBuildMode={enterBuildMode}
         onEnterTargetMode={enterTargetMode}
@@ -775,6 +1130,7 @@ export function App() {
       {techOpen && <TechPopover me={me} snapshot={snapshot} send={send} onClose={() => setTechOpen(false)} />}
       {diplomacyOpen && <DiplomacyDrawer me={me} snapshot={snapshot} send={send} onClose={() => setDiplomacyOpen(false)} />}
       {audioOpen && <AudioSettings onClose={() => setAudioOpen(false)} />}
+      {helpOpen && <HotkeyHelp onClose={() => setHelpOpen(false)} />}
 
       {/* Victory / Defeat Overlay */}
       {snapshot.phase === 'ended' && snapshot.winner && (

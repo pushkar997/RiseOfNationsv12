@@ -7,19 +7,26 @@ import {
   MAP_WIDTH,
   MAX_SCHOLARS_PER_UNIVERSITY,
   UNITS,
+  BOT_DIFFICULTIES,
+  normalizeBotDifficulty,
 } from '../../shared/gameData.js';
+import type { BotDifficultyProfile } from '../../shared/gameData.js';
+import type { UnitState } from '../../shared/types.js';
 import { hasForestNearby } from '../../shared/entityTree.js';
 import type { BuildingType, LibraryTrack, UnitType } from '../../shared/types.js';
 import type { GameSimulation } from './simulation.js';
 
+const lastWaveBySim = new WeakMap<GameSimulation, Map<string, number>>();
+
 export function runBotAI(sim: GameSimulation) {
   if (DEV_FREEZE_BOTS) return;
   if (sim.phase !== 'playing') return;
-  // Run AI decisions every 1.2s (12 ticks)
-  if (sim.tick % 12 !== 0) return;
+  // Each bot runs on its difficulty's decision cadence (Easy 2.4s, Normal 1.2s, Hard 0.9s, Expert 0.6s).
 
   for (const player of sim.players.values()) {
     if (!player.isBot || player.eliminated) continue;
+    const profile: BotDifficultyProfile = BOT_DIFFICULTIES[normalizeBotDifficulty(player.botDifficulty)];
+    if (sim.tick % profile.decisionTicks !== 0) continue;
 
     const myBuildings = Array.from(sim.buildings.values()).filter((b) => b.ownerId === player.id);
     const myUnits = Array.from(sim.units.values()).filter((u) => u.ownerId === player.id);
@@ -36,8 +43,8 @@ export function runBotAI(sim: GameSimulation) {
 
     const nextBuilder = () => citizens.find((u) => u.state !== 'build' && !reservedBuilderIds.has(u.id));
 
-    // 1. Train Citizens up to 7
-    if (countU('citizen') < 7 && cap.queue.length === 0 && player.pop < player.popCap) {
+    // 1. Train Citizens up to the difficulty's economy target
+    if (countU('citizen') < profile.citizenTarget && cap.queue.length === 0 && player.pop < player.popCap) {
       sim.handleCommand(player.id, { type: 'cmd_train', buildingId: cap.id, unitType: 'citizen' });
     }
 
@@ -127,7 +134,7 @@ export function runBotAI(sim: GameSimulation) {
       !player.advancingAge &&
       player.age < 7 &&
       player.totalTechsCount >= AGES[player.age + 1].techReq;
-    if (savingKnowledgeForAgeUp) {
+    if (savingKnowledgeForAgeUp && sim.elapsedSec >= profile.ageUpDelaySec) {
       sim.handleCommand(player.id, { type: 'cmd_advance_age' });
     }
 
@@ -166,23 +173,41 @@ export function runBotAI(sim: GameSimulation) {
 
     // 7. Train military
     const barracks = myBuildings.find((b) => b.type === 'barracks' && b.built);
-    if (barracks && barracks.queue.length < 2 && player.pop < player.popCap - 1) {
-      const choice: UnitType = Math.random() < 0.4 ? 'light_infantry' : Math.random() < 0.7 ? 'ranged' : 'heavy_infantry';
+    const landMilitary = myUnits.filter((u) => UNITS[u.type].isCombat && !UNITS[u.type].isNaval && !UNITS[u.type].isFlying && u.type !== 'scout').length;
+    const underArmyCap = landMilitary < profile.armyCap;
+    const enemyArmy = Array.from(sim.units.values()).filter(
+      (eu) => eu.ownerId !== player.id && player.atWarWith.includes(eu.ownerId) && UNITS[eu.type].isCombat && !UNITS[eu.type].isNaval,
+    );
+    if (barracks && barracks.queue.length < 2 && player.pop < player.popCap - 1 && underArmyCap) {
+      let choice: UnitType = Math.random() < 0.4 ? 'light_infantry' : Math.random() < 0.7 ? 'ranged' : 'heavy_infantry';
+      if (profile.counterCompose && enemyArmy.length > 0) {
+        const share = (types: UnitType[]) => enemyArmy.filter((e) => types.includes(e.type)).length / enemyArmy.length;
+        // RoN triangle: Heavy Infantry beats Cavalry, Ranged beats Heavy Infantry, Light Infantry/Cavalry beat Ranged.
+        if (share(['cavalry', 'light_cavalry']) >= 0.3) choice = 'heavy_infantry';
+        else if (share(['heavy_infantry']) >= 0.35) choice = 'ranged';
+        else if (share(['ranged']) >= 0.35) choice = 'light_infantry';
+      }
       sim.handleCommand(player.id, { type: 'cmd_train', buildingId: barracks.id, unitType: choice });
     }
     const stable = myBuildings.find((b) => b.type === 'stable' && b.built);
-    if (stable && stable.queue.length === 0 && player.pop < player.popCap - 2 && player.age >= 1) {
-      sim.handleCommand(player.id, { type: 'cmd_train', buildingId: stable.id, unitType: 'cavalry' });
+    if (stable && stable.queue.length === 0 && player.pop < player.popCap - 2 && player.age >= 1 && underArmyCap) {
+      const enemyRanged = enemyArmy.filter((e) => e.type === 'ranged' || e.type === 'siege').length;
+      const ut: UnitType = profile.counterCompose && enemyArmy.length > 0 && enemyRanged / enemyArmy.length >= 0.3 ? 'light_cavalry' : 'cavalry';
+      sim.handleCommand(player.id, { type: 'cmd_train', buildingId: stable.id, unitType: ut });
     }
     const siegeF = myBuildings.find((b) => b.type === 'siege_factory' && b.built);
-    if (siegeF && siegeF.queue.length === 0 && player.pop < player.popCap - 2 && player.age >= 1) {
-      const ut: UnitType = player.age >= 2 && countU('supply_wagon') < 1 ? 'supply_wagon' : 'siege';
+    const needSupplyWagon = player.age >= 2 && countU('supply_wagon') < 1;
+    const maxSiege = Math.max(2, Math.floor(profile.armyCap / 5));
+    if (siegeF && siegeF.queue.length === 0 && player.pop < player.popCap - 2 && player.age >= 1 && (needSupplyWagon || (underArmyCap && countU('siege') < maxSiege))) {
+      const ut: UnitType = needSupplyWagon ? 'supply_wagon' : 'siege';
       sim.handleCommand(player.id, { type: 'cmd_train', buildingId: siegeF.id, unitType: ut });
     }
     const dock = myBuildings.find((b) => b.type === 'dock' && b.built);
     if (dock && dock.queue.length === 0 && player.pop < player.popCap - 2) {
       if (countU('fishing_boat') < 1) {
         sim.handleCommand(player.id, { type: 'cmd_train', buildingId: dock.id, unitType: 'fishing_boat' });
+      } else if (profile.navalCoordination && navalCounterChoice(sim, player.id, player.age, countU)) {
+        sim.handleCommand(player.id, { type: 'cmd_train', buildingId: dock.id, unitType: navalCounterChoice(sim, player.id, player.age, countU)! });
       } else if (countU('light_ship') < 2) {
         sim.handleCommand(player.id, { type: 'cmd_train', buildingId: dock.id, unitType: 'light_ship' });
       } else if (countU('warship') < 3) {
@@ -194,9 +219,10 @@ export function runBotAI(sim: GameSimulation) {
     // Naval fleet combat & active sea patrol
     const idleCombatShips = myUnits.filter((u) => UNITS[u.type].isNaval && UNITS[u.type].isCombat && u.state === 'idle' && !u.garrisonedIn);
     if (idleCombatShips.length > 0) {
-      const enemyShip = Array.from(sim.units.values()).find(
+      const enemyShips = Array.from(sim.units.values()).filter(
         (eu) => eu.ownerId !== player.id && player.atWarWith.includes(eu.ownerId) && UNITS[eu.type].isNaval && !eu.stealthed,
       );
+      const enemyShip = profile.focusFire ? pickPriorityTarget(enemyShips) : enemyShips[0];
       const enemyDock = !enemyShip
         ? Array.from(sim.buildings.values()).find((eb) => eb.ownerId !== player.id && player.atWarWith.includes(eb.ownerId) && eb.type === 'dock')
         : undefined;
@@ -232,9 +258,10 @@ export function runBotAI(sim: GameSimulation) {
     for (const c of myCities) {
       const cx = c.tx + c.size * 0.5;
       const cy = c.ty + c.size * 0.5;
-      const threat = Array.from(sim.units.values()).find(
+      const threats = Array.from(sim.units.values()).filter(
         (eu) => eu.ownerId !== player.id && player.atWarWith.includes(eu.ownerId) && !eu.garrisonedIn && !eu.stealthed && !UNITS[eu.type].isNaval && Math.hypot(eu.x - cx, eu.y - cy) <= 13,
       );
+      const threat = profile.focusFire ? pickPriorityTarget(threats) : threats[0];
       if (threat) {
         baseThreat = threat;
         break;
@@ -249,24 +276,71 @@ export function runBotAI(sim: GameSimulation) {
           targetId: baseThreat.id,
         });
       }
-    } else if (landArmy.length >= 5) {
-      // 8b. Attack wave using attack-move so AI armies actively fight enemies along the route
-      const enemyCity = Array.from(sim.buildings.values()).find(
-        (b) => b.ownerId !== player.id && player.atWarWith.includes(b.ownerId) && b.type === 'city',
+    } else if (landArmy.length >= profile.attackWaveSize && sim.elapsedSec >= profile.raidDelaySec) {
+      // 8b. Attack wave with waveCooldownSec gaps between waves (not a constant trickle)
+      let waveMap = lastWaveBySim.get(sim);
+      if (!waveMap) {
+        waveMap = new Map();
+        lastWaveBySim.set(sim, waveMap);
+      }
+      const lastWave = waveMap.get(player.id) ?? -9999;
+      if (sim.elapsedSec - lastWave >= profile.waveCooldownSec) {
+        const enemyCity = Array.from(sim.buildings.values()).find(
+          (b) => b.ownerId !== player.id && player.atWarWith.includes(b.ownerId) && b.type === 'city',
+        );
+        if (enemyCity) {
+          const idleArmy = landArmy.filter((u) => u.state === 'idle');
+          if (idleArmy.length >= Math.max(3, profile.attackWaveSize - 1)) {
+            sim.handleCommand(player.id, {
+              type: 'cmd_attack_move',
+              unitIds: idleArmy.map((u) => u.id),
+              x: enemyCity.tx + enemyCity.size * 0.5,
+              y: enemyCity.ty + enemyCity.size * 0.5,
+            });
+            waveMap.set(player.id, sim.elapsedSec);
+          }
+        }
+      }
+    }
+    // Expert/Hard naval coordination: idle combat ships not busy with enemy fleets support the land push
+    // by bombarding the enemy's coastal city / dock area.
+    if (profile.navalCoordination && landArmy.length >= profile.attackWaveSize) {
+      const idleShips = myUnits.filter((u) => UNITS[u.type].isNaval && UNITS[u.type].isCombat && u.state === 'idle' && !u.garrisonedIn);
+      const enemyCoast = Array.from(sim.buildings.values()).find(
+        (b) => b.ownerId !== player.id && player.atWarWith.includes(b.ownerId) && (b.type === 'dock' || b.type === 'city'),
       );
-      if (enemyCity) {
-        const idleArmy = landArmy.filter((u) => u.state === 'idle');
-        if (idleArmy.length >= 4) {
-          sim.handleCommand(player.id, {
-            type: 'cmd_attack_move',
-            unitIds: idleArmy.map((u) => u.id),
-            x: enemyCity.tx + enemyCity.size * 0.5,
-            y: enemyCity.ty + enemyCity.size * 0.5,
-          });
+      if (enemyCoast) {
+        for (const ship of idleShips) {
+          sim.handleCommand(player.id, { type: 'cmd_attack_move', unitIds: [ship.id], x: enemyCoast.tx + enemyCoast.size * 0.5, y: enemyCoast.ty + enemyCoast.size * 0.5 });
         }
       }
     }
   }
+}
+
+/** Expert focus fire: prefer siege & ranged threats, then the most damaged enemy. */
+function pickPriorityTarget(candidates: UnitState[]): UnitState | undefined {
+  if (candidates.length === 0) return undefined;
+  const score = (u: UnitState) => {
+    let s = 0;
+    if (u.type === 'siege' || u.type === 'bombard_ship') s += 3;
+    if (u.type === 'ranged' || u.type === 'light_cavalry') s += 2;
+    s += 1 - u.hp / Math.max(1, u.maxHp);
+    return s;
+  };
+  return [...candidates].sort((a, b) => score(b) - score(a))[0];
+}
+
+/** Naval triangle counters: Heavy > Light, Light > Sub/Transport, Sub > Heavy. Returns undefined to use the default build order. */
+function navalCounterChoice(sim: GameSimulation, botId: string, age: number, countU: (t: UnitType) => number): UnitType | undefined {
+  const bot = sim.players.get(botId)!;
+  const enemy = Array.from(sim.units.values()).filter((eu) => eu.ownerId !== botId && bot.atWarWith.includes(eu.ownerId) && UNITS[eu.type].isNaval);
+  if (enemy.length === 0) return undefined;
+  const n = (types: UnitType[]) => enemy.filter((e) => types.includes(e.type)).length;
+  if (n(['warship', 'bombard_ship', 'aircraft_carrier']) > n(['light_ship']) && age >= 5 && countU('submarine') < 3) return 'submarine';
+  if (n(['submarine', 'transport_ship', 'fishing_boat']) > 0 && countU('light_ship') < 4) return 'light_ship';
+  if (n(['light_ship']) > 0 && countU('warship') < 4) return 'warship';
+  return undefined;
 }
 
 function findBuildTile(sim: GameSimulation, ownerId: string, cx: number, cy: number, type: BuildingType) {

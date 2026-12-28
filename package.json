@@ -15,9 +15,10 @@
     "start": "node server/dist/server/src/index.js",
     "test:sim": "node --import tsx server/tests/simulation.test.ts",
     "test:ws": "node --import tsx server/tests/ws.test.ts",
-    "test": "npm run test:sim && npm run test:ws && npm run test:tree",
+    "test": "npm run test:sim && npm run test:ws && npm run test:tree && npm run test:difficulty",
     "typecheck": "npm run typecheck --workspace=server && npm run typecheck --workspace=client",
-    "test:tree": "node --import tsx server/tests/entityTree.test.ts"
+    "test:tree": "node --import tsx server/tests/entityTree.test.ts",
+    "test:difficulty": "node --import tsx server/tests/difficultyCombat.test.ts"
   },
   "devDependencies": {
     "qrcode-terminal": "^0.12.0",

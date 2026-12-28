@@ -1,6 +1,7 @@
 export type MapId = 'river_crossing' | 'open_plains';
 export type NationId = 'aurelia' | 'vespera' | 'kaldor' | 'verdant';
 export type PacingMode = 'standard' | 'blitz';
+export type BotDifficulty = 'easy' | 'normal' | 'hard' | 'expert';
 export type ResourceId = 'food' | 'timber' | 'metal' | 'oil' | 'wealth' | 'knowledge';
 export type TradeResourceId = 'food' | 'timber' | 'metal' | 'oil';
 export type AgeIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
@@ -188,6 +189,12 @@ export interface UnitState {
   /** Decoy Army illusion flags. */
   isDecoy?: boolean;
   decoyExpiresAt?: number;
+  /** Citizen build queue: building IDs queued after the current targetId. */
+  buildQueue?: string[];
+  /** Military post/rally position to return to after auto-defending. */
+  guardPos?: Vec2;
+  /** True while a military unit is auto-defending friendly territory/base. */
+  defending?: boolean;
 }
 
 export interface BuildingState {
@@ -232,6 +239,8 @@ export interface PlayerState {
   nation: NationId;
   color: string;
   isBot: boolean;
+  /** AI difficulty for bot players (undefined for humans). */
+  botDifficulty?: BotDifficulty;
   connected: boolean;
   disconnectedAt?: number;
   eliminated: boolean;
@@ -340,6 +349,8 @@ export interface LobbySettings {
   pacing: PacingMode;
   wonderVictory: boolean;
   maxPlayers: 2 | 3 | 4;
+  /** Difficulty applied to every AI bot seat in the match. */
+  botDifficulty?: BotDifficulty;
 }
 
 export interface LobbyPlayer {
@@ -457,7 +468,7 @@ export type ClientMessage =
   | { type: 'cmd_air_strike'; unitIds: string[]; x: number; y: number }
   | { type: 'cmd_set_rally'; buildingId: string; x: number; y: number }
   | { type: 'cmd_rebase'; unitIds: string[]; targetId: string }
-  | { type: 'cmd_carrier_train'; carrierId: string; unitType: 'fighter' | 'recon_plane' }
+  | { type: 'cmd_carrier_train'; carrierId: string; unitType: 'fighter' | 'bomber' | 'recon_plane' }
   | { type: 'cmd_carrier_launch'; carrierId: string; x?: number; y?: number }
   | { type: 'cmd_patrol'; unitIds: string[]; x: number; y: number }
   | { type: 'cmd_escort'; unitIds: string[]; targetId: string }

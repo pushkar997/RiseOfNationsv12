@@ -279,7 +279,8 @@ console.log('Running Entity Tree, Carrier, Economy & Production-Mode test suite.
   assert.equal(getUnitCaps('aircraft_carrier').airHome, true);
   assert.equal(getUnitCaps('aircraft_carrier').hangarSlots, CARRIER_HANGAR_SLOTS);
   assert.equal(getUnitCaps('siege').canTargetAir, false);
-  assert.equal(getUnitCaps('warship').canTargetAir, false);
+  assert.equal(getUnitCaps('warship').canTargetAir, true);
+  assert.equal(getUnitCaps('bombard_ship').canTargetAir, true);
   assert.equal(getUnitCaps('submarine').domain, 'sea');
   console.log('  [PASS] 8. Cross-domain targeting matrix verified across buildings, ships, land, and air');
 }

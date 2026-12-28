@@ -131,6 +131,7 @@ export class InputController {
 
   private onKeyDown = (e: KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (e.defaultPrevented) return;
     if (e.code === 'Space') e.preventDefault();
     this.keys.add(e.code);
     if (e.code === 'Escape') {

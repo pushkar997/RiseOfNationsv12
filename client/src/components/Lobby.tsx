@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { MAP_LIST, NATIONS, NATION_LIST } from '../../../shared/gameData';
+import { BOT_DIFFICULTIES, BOT_DIFFICULTY_ORDER, DEFAULT_BOT_DIFFICULTY, MAP_LIST, NATIONS, NATION_LIST } from '../../../shared/gameData';
 import type { ClientMessage, LobbyState, MapId, NationId, PacingMode } from '../../../shared/types';
 import { audioEngine } from '../audio/AudioEngine';
 
@@ -140,6 +140,36 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
                 </label>
                 <div className="text-[10px] text-stone-400 mt-1">Plus Capital Elimination & 70% Territory Control.</div>
               </div>
+              <div className="mt-3">
+                <div className="text-[11px] uppercase tracking-wider text-stone-400 mb-1.5">AI Bot Difficulty</div>
+                <div className="grid grid-cols-4 gap-1">
+                  {BOT_DIFFICULTY_ORDER.map((d) => {
+                    const prof = BOT_DIFFICULTIES[d];
+                    const active = (lobby.settings.botDifficulty ?? DEFAULT_BOT_DIFFICULTY) === d;
+                    return (
+                      <button
+                        key={d}
+                        disabled={!isHost}
+                        title={prof.description}
+                        onClick={() => {
+                          audioEngine.play('ui_click');
+                          send({ type: 'lobby_update_settings', settings: { botDifficulty: d } });
+                        }}
+                        className={"px-1.5 py-1.5 rounded-lg text-[11px] font-semibold border transition " + (
+                          active
+                            ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                            : 'bg-stone-800/60 border-stone-700 text-stone-300'
+                        ) + (!isHost ? ' cursor-default' : '')}
+                      >
+                        {prof.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="text-[10px] text-stone-400 mt-1">
+                  {BOT_DIFFICULTIES[lobby.settings.botDifficulty ?? DEFAULT_BOT_DIFFICULTY].description}
+                </div>
+              </div>
               {isHost && lobby.players.length < lobby.settings.maxPlayers && (
                 <button
                   onClick={() => {
@@ -172,7 +202,14 @@ export function Lobby({ lobby, playerId, connected, error, send, onLeave }: Lobb
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-sm truncate text-stone-100">{p.name}</span>
                         {p.isHost && <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 uppercase">Host</span>}
-                        {p.isBot && <span className="text-[9px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 uppercase">Bot</span>}
+                        {p.isBot && (
+                          <span
+                            className="text-[9px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 uppercase"
+                            title={BOT_DIFFICULTIES[lobby.settings.botDifficulty ?? DEFAULT_BOT_DIFFICULTY].description}
+                          >
+                            Bot · {BOT_DIFFICULTIES[lobby.settings.botDifficulty ?? DEFAULT_BOT_DIFFICULTY].label}
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-stone-400">{nat.name} — {nat.epithet}</div>
                     </div>
