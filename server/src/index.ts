@@ -466,7 +466,15 @@ const MIME: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.ogg': 'audio/ogg',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
   '.json': 'application/json',
+  '.txt': 'text/plain; charset=utf-8',
   '.woff2': 'font/woff2',
 };
 
@@ -488,8 +496,17 @@ const httpServer = http.createServer((req, res) => {
     if (!filePath.startsWith(clientDist) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
       filePath = path.join(clientDist, 'index.html');
     }
-    const ext = path.extname(filePath);
-    res.writeHead(200, { 'Content-Type': MIME[ext] ?? 'application/octet-stream' });
+    const ext = path.extname(filePath).toLowerCase();
+    const cacheControl =
+      ext === '.html'
+        ? 'no-cache'
+        : ['.webp', '.ogg', '.mp3', '.wav', '.png', '.jpg', '.jpeg', '.svg', '.woff2', '.ico'].includes(ext)
+          ? 'public, max-age=604800'
+          : 'public, max-age=86400';
+    res.writeHead(200, {
+      'Content-Type': MIME[ext] ?? 'application/octet-stream',
+      'Cache-Control': cacheControl,
+    });
     fs.createReadStream(filePath).pipe(res);
     return;
   }
